@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Logic tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # lupa provides a real Lua 5.1 runtime to run the addon code against.
+      - name: Install lupa
+        run: python -m pip install --quiet lupa
+
+      - name: Run the logic tests
+        run: python tools/test_talentorder.py   # real Lua on lupa.lua51, mocked WoW API

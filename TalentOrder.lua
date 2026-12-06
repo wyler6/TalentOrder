@@ -1,0 +1,516 @@
+-- TalentOrder: a panel on the right of the talent window that lists your planned talent order and
+-- crosses talents off as you pick them (including picks not yet applied).
+local ADDON, ns = ...
+ns = ns or {}
+
+local PANEL_W, ROW_H = 260, 28
+local PAD = 8
+local HEADER_H = 46
+local CHILD_W = PANEL_W - PAD * 2
+local EN_DASH = "\226\128\147"
+
+local GOLD = { 1, 0.82, 0 }
+local WHITE = { 1, 1, 1 }
+local GREY = { 0.5, 0.5, 0.5 }
+local RED = { 1, 0.3, 0.3 }
+
+local main = CreateFrame("Frame")
+local panel, scroll, child
+local rows = {}
+local pending = false
+local lastNextKey
+local forceScroll = false
+local nameCache = {} -- [configID][nodeID] = talent name
+
+---------------------------------------------------------------------------------------------------
+-- helpers (same approach as ToonExport's proven talent name code)
+---------------------------------------------------------------------------------------------------
+local function sane(v)
+  if v ~= nil and type(issecretvalue) == "function" then
+    local ok, s = pcall(issecretvalue, v)
+    if ok and s then return nil end
+  end
+  return v
+end
+
+local function pass(ok, ...)
+  if ok then return ... end
+  return nil
+end
+
+local function safe(fn, ...)
+  return pass(pcall(fn, ...))
+end
+
+local function clean(t)
+  if type(t) == "string" and t ~= "" then return t end
+  return nil
+end
+
+local function say(msg)
+  local f = DEFAULT_CHAT_FRAME
+  if f and f.AddMessage then f:AddMessage("|cff66ccffTalentOrder:|r " .. tostring(msg)) end
+end
+
+local function spellNameOf(spellID)
+  if not spellID then return nil end
+  if C_Spell and C_Spell.GetSpellName then
+    local n = clean(sane(safe(C_Spell.GetSpellName, spellID)))
+    if n then return n end
+  end
+  if C_Spell and C_Spell.GetSpellInfo then
+    local i = safe(C_Spell.GetSpellInfo, spellID)
+    if type(i) == "table" and clean(sane(i.name)) then return i.name end
+  end
+  if GetSpellInfo then return clean(sane(safe(GetSpellInfo, spellID))) end
+  return nil
+end
+
+local function traitNodeName(configID, ni)
+  local entryID
+  if type(ni.activeEntry) == "table" then entryID = ni.activeEntry.entryID else entryID = ni.activeEntry end
+  if not entryID and type(ni.entryIDs) == "table" then entryID = ni.entryIDs[1] end
+  if not entryID or not C_Traits.GetEntryInfo then return nil end
+  local ei = safe(C_Traits.GetEntryInfo, configID, entryID)
+  local di = type(ei) == "table" and ei.definitionID and C_Traits.GetDefinitionInfo
+    and safe(C_Traits.GetDefinitionInfo, ei.definitionID)
+  if type(di) ~= "table" then return nil end
+  return clean(sane(di.overrideName)) or spellNameOf(sane(di.spellID or di.overriddenSpellID))
+end
+
+local function levelText(lo, hi)
+  if lo == hi then return tostring(lo) end
+  return lo .. EN_DASH .. hi
+end
+ns.LevelText = levelText
+
+---------------------------------------------------------------------------------------------------
+-- data: saved variables, the viewed talent config, plan choice, model
+---------------------------------------------------------------------------------------------------
+local function charDB()
+  if type(TalentOrderCharDB) ~= "table" then TalentOrderCharDB = {} end
+  if type(TalentOrderCharDB.override) ~= "table" then TalentOrderCharDB.override = {} end
+  return TalentOrderCharDB
+end
+
+local function initDB()
+  if type(TalentOrderDB) ~= "table" then TalentOrderDB = {} end
+  if TalentOrderDB.enabled == nil then TalentOrderDB.enabled = true end
+  charDB()
+end
+
+local function enabled()
+  return not (TalentOrderDB and TalentOrderDB.enabled == false)
+end
+
+local function classFile()
+  local c = select(2, safe(UnitClass, "player"))
+  return type(c) == "string" and c or nil
+end
+
+local function talentsFrame()
+  local psf = _G.PlayerSpellsFrame
+  return type(psf) == "table" and psf.TalentsFrame or nil
+end
+
+-- returns tf, configID, group, inspecting
+local function viewInfo()
+  local tf = talentsFrame()
+  if not tf then return nil end
+  local inspecting = sane(safe(tf.IsInspecting, tf)) and true or false
+  local tab = safe(tf.GetTab, tf)
+  local sec = tf.secondarySpecTabID
+  local group = (sec ~= nil and tab == sec) and 2 or 1
+  local configID = sane(safe(tf.GetConfigID, tf))
+  return tf, configID, group, inspecting
+end
+
+-- name -> { rank, max } for every visible node of the viewed config
+local function readNodes(configID)
+  local out = {}
+  if not configID or not (C_Traits and C_Traits.GetConfigInfo and C_Traits.GetTreeNodes and C_Traits.GetNodeInfo) then
+    return out
+  end
+  local ci = safe(C_Traits.GetConfigInfo, configID)
+  if type(ci) ~= "table" or type(ci.treeIDs) ~= "table" then return out end
+  nameCache[configID] = nameCache[configID] or {}
+  local names = nameCache[configID]
+  for _, treeID in ipairs(ci.treeIDs) do
+    local ids = safe(C_Traits.GetTreeNodes, treeID)
+    if type(ids) == "table" then
+      for _, nodeID in ipairs(ids) do
+        local ni = safe(C_Traits.GetNodeInfo, configID, nodeID)
+        if type(ni) == "table" and ni.isVisible ~= false then
+          local name = names[nodeID]
+          if not name then
+            name = traitNodeName(configID, ni)
+            if name then names[nodeID] = name end
+          end
+          if name and not out[name] then
+            -- currentRank includes clicked-but-not-applied picks; activeRank is only the applied rank
+            local rank = tonumber(sane(ni.currentRank)) or tonumber(sane(ni.activeRank))
+              or tonumber(sane(ni.ranksPurchased)) or 0
+            out[name] = { rank = rank, max = tonumber(sane(ni.maxRanks)) }
+          end
+        end
+      end
+    end
+  end
+  return out
+end
+
+local function planKeysFor(class)
+  return ns.PlanOrder and ns.PlanOrder[class] or nil
+end
+
+local function validPlan(key, class)
+  local p = key and ns.Plans[key]
+  return p and p.class == class and p or nil
+end
+
+local function scorePlan(plan, nodes)
+  local best = {}
+  for _, s in ipairs(plan.steps) do
+    if not best[s[1]] or s[2] > best[s[1]] then best[s[1]] = s[2] end
+  end
+  local score = 0
+  for name, top in pairs(best) do
+    local n = nodes[name]
+    if n then score = score + math.min(n.rank, top) end
+  end
+  return score
+end
+
+local function choosePlan(class, group, nodes)
+  local keys = planKeysFor(class)
+  if not keys then return nil end
+  local ov = charDB().override[group]
+  if validPlan(ov, class) then return ov, "override" end
+  local bestKey, bestScore, tie = nil, 0, false
+  for _, k in ipairs(keys) do
+    local sc = scorePlan(ns.Plans[k], nodes)
+    if sc > bestScore then bestKey, bestScore, tie = k, sc, false
+    elseif sc == bestScore and sc > 0 then tie = true end
+  end
+  if bestKey and not tie then return bestKey, "score" end
+  local d = ns.DefaultPlan and ns.DefaultPlan[class]
+  local dk = d and d[group] or d and d[1] or keys[1]
+  if validPlan(dk, class) then return dk, "default" end
+  return keys[1], "default"
+end
+
+-- Pure: the rows to draw. status = done | next | later | missing
+local function buildModel(plan, nodes)
+  local out, nextIdx = {}, nil
+  for i, s in ipairs(plan.steps) do
+    local n = nodes[s[1]]
+    local m = { name = s[1], target = s[2], tree = s[3], row = s[4], col = s[5], lo = s.lo, hi = s.hi,
+      levels = levelText(s.lo, s.hi), rank = n and n.rank or nil, max = n and n.max or nil }
+    if not n then
+      m.status = "missing"
+    elseif n.rank >= s[2] then
+      m.status = "done"
+    else
+      if not nextIdx then nextIdx = i; m.status = "next" else m.status = "later" end
+      if n.rank > 0 then m.have = n.rank end
+    end
+    m.rankText = m.max and (s[2] .. "/" .. m.max) or tostring(s[2])
+    m.nameText = s[1] .. (m.have and (" (have " .. m.have .. ")") or "")
+    m.treeText = string.format("%s %d,%d", s[3], s[4], s[5])
+    out[i] = m
+  end
+  return out, nextIdx
+end
+ns.BuildModel = buildModel
+
+---------------------------------------------------------------------------------------------------
+-- panel
+---------------------------------------------------------------------------------------------------
+local function color(fs, c) fs:SetTextColor(c[1], c[2], c[3], 1) end
+
+local function makeRow(i)
+  local r = CreateFrame("Frame", nil, child)
+  r:SetHeight(ROW_H)
+  r:SetPoint("TOPLEFT", child, "TOPLEFT", 0, -(i - 1) * ROW_H)
+  r:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -(i - 1) * ROW_H)
+  r.mark = r:CreateTexture(nil, "OVERLAY")
+  r.mark:SetSize(12, 12)
+  r.mark:SetPoint("TOPLEFT", r, "TOPLEFT", 0, -2)
+  r.q = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  r.q:SetPoint("TOPLEFT", r, "TOPLEFT", 2, -2)
+  r.q:SetText("?")
+  color(r.q, RED)
+  r.lvl = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  r.lvl:SetPoint("TOPLEFT", r, "TOPLEFT", 16, -2)
+  r.lvl:SetWidth(40)
+  r.lvl:SetJustifyH("LEFT")
+  r.rank = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  r.rank:SetPoint("TOPRIGHT", r, "TOPRIGHT", 0, -2)
+  r.rank:SetWidth(30)
+  r.rank:SetJustifyH("RIGHT")
+  r.name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  r.name:SetPoint("TOPLEFT", r, "TOPLEFT", 58, -2)
+  r.name:SetWidth(CHILD_W - 58 - 32)
+  r.name:SetJustifyH("LEFT")
+  r.name:SetWordWrap(false)
+  r.tree = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  r.tree:SetPoint("TOPLEFT", r, "TOPLEFT", 58, -15)
+  r.tree:SetJustifyH("LEFT")
+  r.strike = r:CreateTexture(nil, "OVERLAY")
+  r.strike:SetHeight(1)
+  r.strike:SetColorTexture(0.6, 0.6, 0.6, 1)
+  r.strike:SetPoint("LEFT", r.name, "LEFT", 0, 0)
+  r.strike:Hide()
+  return r
+end
+
+local function paintRow(r, m)
+  r.lvl:SetText(m.levels)
+  r.name:SetText(m.nameText)
+  r.rank:SetText(m.rankText)
+  r.tree:SetText(m.treeText)
+  r.strike:Hide()
+  r.q:Hide()
+  r.mark:Hide()
+  local c = WHITE
+  if m.status == "done" then
+    c = GREY
+    r.mark:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+    r.mark:SetVertexColor(0.6, 0.6, 0.6, 1)
+    r.mark:Show()
+    local w = tonumber(safe(r.name.GetStringWidth, r.name)) or 0
+    r.strike:SetWidth(math.max(1, math.min(w, CHILD_W - 58 - 32)))
+    r.strike:Show()
+  elseif m.status == "next" then
+    c = GOLD
+    r.mark:SetTexture("Interface\\ChatFrame\\ChatFrameExpandArrow")
+    r.mark:SetVertexColor(1, 0.82, 0, 1)
+    r.mark:Show()
+  elseif m.status == "missing" then
+    r.q:Show()
+  end
+  color(r.lvl, c); color(r.name, c); color(r.rank, c)
+end
+
+local function scrollToRow(idx)
+  if not scroll or not idx then return end
+  local top, bottom = (idx - 1) * ROW_H, idx * ROW_H
+  local cur = tonumber(safe(scroll.GetVerticalScroll, scroll)) or 0
+  local h = tonumber(safe(scroll.GetHeight, scroll)) or 0
+  if h <= 0 then return end
+  local want = cur
+  if top < cur then want = top elseif bottom > cur + h then want = bottom - h end
+  local range = tonumber(safe(scroll.GetVerticalScrollRange, scroll)) or 0
+  want = math.max(0, math.min(want, range))
+  if want ~= cur then scroll:SetVerticalScroll(want) end
+end
+
+local function cyclePlan()
+  local tf, _, group = viewInfo()
+  local class = classFile()
+  local keys = class and planKeysFor(class)
+  if not keys then return nil end
+  if #keys < 2 then return false end
+  local cur = ns.planKey
+  local idx = 0
+  for i, k in ipairs(keys) do if k == cur then idx = i end end
+  local nxt = keys[(idx % #keys) + 1]
+  charDB().override[group] = nxt
+  forceScroll = true
+  if ns.refresh then ns.refresh() end
+  return nxt
+end
+
+local function createPanel(tf)
+  local psf = _G.PlayerSpellsFrame
+  panel = CreateFrame("Frame", "TalentOrderPanel", tf, "BackdropTemplate")
+  panel:SetWidth(PANEL_W)
+  panel:SetPoint("TOPLEFT", psf, "TOPRIGHT", 2, 0)
+  panel:SetPoint("BOTTOMLEFT", psf, "BOTTOMRIGHT", 2, 0)
+  panel:SetClampedToScreen(true)
+  panel:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16, edgeSize = 14,
+    insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+  panel:SetBackdropColor(0.05, 0.05, 0.07, 0.92)
+  panel:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
+
+  panel.title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  panel.title:SetPoint("TOPLEFT", panel, "TOPLEFT", PAD, -8)
+  panel.title:SetText("Talent Order")
+  panel.planName = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  panel.planName:SetPoint("TOPLEFT", panel, "TOPLEFT", PAD, -25)
+  panel.planName:SetJustifyH("LEFT")
+
+  panel.btn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+  panel.btn:SetSize(52, 18)
+  panel.btn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -PAD, -7)
+  panel.btn:SetText("Plan >")
+  panel.btn:SetScript("OnClick", function() cyclePlan() end)
+  panel.btn:Hide()
+
+  scroll = CreateFrame("ScrollFrame", nil, panel)
+  scroll:SetPoint("TOPLEFT", panel, "TOPLEFT", PAD, -HEADER_H)
+  scroll:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -PAD, PAD)
+  scroll:EnableMouseWheel(true)
+  child = CreateFrame("Frame", nil, scroll)
+  child:SetWidth(CHILD_W)
+  child:SetHeight(ROW_H)
+  scroll:SetScrollChild(child)
+  scroll:SetScript("OnMouseWheel", function(self, delta)
+    local cur = tonumber(safe(self.GetVerticalScroll, self)) or 0
+    local range = tonumber(safe(self.GetVerticalScrollRange, self)) or 0
+    self:SetVerticalScroll(math.max(0, math.min(range, cur - delta * ROW_H * 2)))
+  end)
+
+  local acc = 0
+  panel:SetScript("OnUpdate", function(_, elapsed)
+    acc = acc + (elapsed or 0)
+    if acc >= 0.5 then acc = 0; if ns.refresh then ns.refresh() end end
+  end)
+end
+
+local function hidePanel()
+  if panel then panel:Hide() end
+  ns.model, ns.planKey = nil, nil
+end
+
+local function refresh()
+  pending = false
+  if not panel then return end
+  local tf, configID, group, inspecting = viewInfo()
+  local class = classFile()
+  if not (tf and enabled() and not inspecting and class and planKeysFor(class)) then
+    hidePanel()
+    return
+  end
+  local nodes = readNodes(configID)
+  local key = choosePlan(class, group, nodes)
+  local plan = key and ns.Plans[key]
+  if not plan then hidePanel(); return end
+
+  local model, nextIdx = buildModel(plan, nodes)
+  ns.model, ns.planKey, ns.group, ns.nextIdx = model, key, group, nextIdx
+
+  panel.planName:SetText(plan.display)
+  if #planKeysFor(class) > 1 then panel.btn:Show() else panel.btn:Hide() end
+
+  for i, m in ipairs(model) do
+    if not rows[i] then rows[i] = makeRow(i) end
+    rows[i]:Show()
+    paintRow(rows[i], m)
+  end
+  for i = #model + 1, #rows do rows[i]:Hide() end
+  child:SetHeight(math.max(ROW_H, #model * ROW_H))
+  panel:Show()
+
+  local nk = key .. ":" .. group .. ":" .. tostring(nextIdx)
+  if forceScroll or nk ~= lastNextKey then
+    scrollToRow(nextIdx)
+    forceScroll = false
+  end
+  lastNextKey = nk
+end
+ns.refresh = refresh
+
+local function schedule(scrollToo)
+  if scrollToo then forceScroll = true end
+  if not panel or pending then return end
+  local tf = talentsFrame()
+  if not (tf and sane(safe(tf.IsShown, tf))) then return end
+  pending = true
+  if C_Timer and C_Timer.After then
+    C_Timer.After(0.05, refresh)
+  else
+    refresh()
+  end
+end
+
+---------------------------------------------------------------------------------------------------
+-- attaching to the Blizzard talent frame
+---------------------------------------------------------------------------------------------------
+local function attach()
+  if panel then return true end
+  local tf = talentsFrame()
+  if not tf then return false end
+  createPanel(tf)
+  if tf.HookScript then
+    pcall(tf.HookScript, tf, "OnShow", function() forceScroll = true; refresh() end)
+  end
+  pcall(hooksecurefunc, tf, "SetTab", function() schedule(true) end)
+  ns.panel = panel
+  refresh()
+  return true
+end
+
+local EVENTS = { "TRAIT_NODE_CHANGED", "TRAIT_NODE_CHANGED_PARTIAL", "TRAIT_NODE_ENTRY_UPDATED",
+  "TRAIT_TREE_CURRENCY_INFO_UPDATED", "TRAIT_CONFIG_UPDATED", "TRAIT_TREE_CHANGED", "PLAYER_TALENT_UPDATE",
+  "ACTIVE_TALENT_GROUP_CHANGED", "ACTIVE_PLAYER_SPECIALIZATION_CHANGED", "PLAYER_LEVEL_UP" }
+
+local function blizzLoaded()
+  if C_AddOns and C_AddOns.IsAddOnLoaded then
+    return sane(safe(C_AddOns.IsAddOnLoaded, "Blizzard_PlayerSpells")) and true or false
+  end
+  return false
+end
+
+main:SetScript("OnEvent", function(_, event, arg1)
+  if event == "ADDON_LOADED" then
+    if arg1 == ADDON then
+      initDB()
+      if blizzLoaded() then attach() end
+    elseif arg1 == "Blizzard_PlayerSpells" then
+      attach()
+    end
+  elseif event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
+    attach()
+  else
+    schedule(false)
+  end
+end)
+pcall(main.RegisterEvent, main, "ADDON_LOADED")
+pcall(main.RegisterEvent, main, "PLAYER_LOGIN")
+pcall(main.RegisterEvent, main, "PLAYER_ENTERING_WORLD")
+for _, ev in ipairs(EVENTS) do pcall(main.RegisterEvent, main, ev) end
+
+---------------------------------------------------------------------------------------------------
+-- slash commands
+---------------------------------------------------------------------------------------------------
+local function debugDump()
+  local tf, configID, group, inspecting = viewInfo()
+  local class = classFile()
+  say("class " .. tostring(class) .. ", talents frame " .. (tf and "found" or "missing")
+    .. ", group " .. tostring(group) .. ", configID " .. tostring(configID)
+    .. ", inspecting " .. tostring(inspecting) .. ", enabled " .. tostring(enabled()))
+  if not (tf and class and planKeysFor(class)) then return end
+  local nodes = readNodes(configID)
+  local key, why = choosePlan(class, group, nodes)
+  say("plan " .. tostring(key) .. " (" .. tostring(why) .. ")")
+  local plan = key and ns.Plans[key]
+  if not plan then return end
+  local model = buildModel(plan, nodes)
+  for i, m in ipairs(model) do
+    say(string.format("%d. %s: %s, rank %s -> %s", i, m.name, m.status, tostring(m.rank), m.rankText))
+  end
+end
+
+SLASH_TALENTORDER1 = "/talentorder"
+SLASH_TALENTORDER2 = "/torder"
+SlashCmdList = SlashCmdList or {}
+SlashCmdList["TALENTORDER"] = function(msg)
+  msg = (msg or ""):lower():match("^%s*(.-)%s*$")
+  if msg == "" or msg == "toggle" then
+    initDB()
+    TalentOrderDB.enabled = not TalentOrderDB.enabled
+    say("panel " .. (TalentOrderDB.enabled and "enabled" or "disabled"))
+    refresh()
+  elseif msg == "next" then
+    local r = cyclePlan()
+    if r == nil then say("no plans for your class")
+    elseif r == false then say("only one plan for your class")
+    else say("plan: " .. ns.Plans[r].display) end
+  elseif msg == "debug" then
+    debugDump()
+  else
+    say("/talentorder (toggle), /talentorder next, /talentorder debug")
+  end
+end

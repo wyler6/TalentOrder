@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: Talent Order
+## Notes: Shows your planned talent order beside the talent window and crosses talents off as you pick them.
+## Version: 1.0.0
+## Author: wyler6
+## IconTexture: Interface\AddOns\TalentOrder\Media\icon
+## X-Category: Quests & Leveling
+## X-License: MIT
+## X-Website: https://github.com/wyler6/TalentOrder
+## SavedVariables: TalentOrderDB
+## SavedVariablesPerCharacter: TalentOrderCharDB
+Plans.lua
+TalentOrder.lua
