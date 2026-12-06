@@ -20,63 +20,19 @@ local rows = {}
 local pending = false
 local lastNextKey
 local forceScroll = false
+local refresh -- forward declaration (defined with the panel code)
 local nameCache = {} -- [configID][nodeID] = talent name
 
 ---------------------------------------------------------------------------------------------------
--- helpers (same approach as ToonExport's proven talent name code)
+-- helpers (the talent name code lives in Import.lua, copied from ToonExport)
 ---------------------------------------------------------------------------------------------------
-local function sane(v)
-  if v ~= nil and type(issecretvalue) == "function" then
-    local ok, s = pcall(issecretvalue, v)
-    if ok and s then return nil end
-  end
-  return v
-end
-
-local function pass(ok, ...)
-  if ok then return ... end
-  return nil
-end
-
-local function safe(fn, ...)
-  return pass(pcall(fn, ...))
-end
-
-local function clean(t)
-  if type(t) == "string" and t ~= "" then return t end
-  return nil
-end
+local sane, safe, clean, traitNodeName = ns.Sane, ns.Safe, ns.Clean, ns.TraitNodeName
 
 local function say(msg)
   local f = DEFAULT_CHAT_FRAME
   if f and f.AddMessage then f:AddMessage("|cff66ccffTalentOrder:|r " .. tostring(msg)) end
 end
-
-local function spellNameOf(spellID)
-  if not spellID then return nil end
-  if C_Spell and C_Spell.GetSpellName then
-    local n = clean(sane(safe(C_Spell.GetSpellName, spellID)))
-    if n then return n end
-  end
-  if C_Spell and C_Spell.GetSpellInfo then
-    local i = safe(C_Spell.GetSpellInfo, spellID)
-    if type(i) == "table" and clean(sane(i.name)) then return i.name end
-  end
-  if GetSpellInfo then return clean(sane(safe(GetSpellInfo, spellID))) end
-  return nil
-end
-
-local function traitNodeName(configID, ni)
-  local entryID
-  if type(ni.activeEntry) == "table" then entryID = ni.activeEntry.entryID else entryID = ni.activeEntry end
-  if not entryID and type(ni.entryIDs) == "table" then entryID = ni.entryIDs[1] end
-  if not entryID or not C_Traits.GetEntryInfo then return nil end
-  local ei = safe(C_Traits.GetEntryInfo, configID, entryID)
-  local di = type(ei) == "table" and ei.definitionID and C_Traits.GetDefinitionInfo
-    and safe(C_Traits.GetDefinitionInfo, ei.definitionID)
-  if type(di) ~= "table" then return nil end
-  return clean(sane(di.overrideName)) or spellNameOf(sane(di.spellID or di.overriddenSpellID))
-end
+ns.Say = say
 
 local function levelText(lo, hi)
   if lo == hi then return tostring(lo) end
@@ -96,6 +52,8 @@ end
 local function initDB()
   if type(TalentOrderDB) ~= "table" then TalentOrderDB = {} end
   if TalentOrderDB.enabled == nil then TalentOrderDB.enabled = true end
+  if type(TalentOrderDB.custom) ~= "table" then TalentOrderDB.custom = {} end
+  if type(TalentOrderDB.nextID) ~= "number" then TalentOrderDB.nextID = 1 end
   charDB()
 end
 
@@ -216,7 +174,11 @@ local function buildModel(plan, nodes)
     end
     m.rankText = m.max and (s[2] .. "/" .. m.max) or tostring(s[2])
     m.nameText = s[1] .. (m.have and (" (have " .. m.have .. ")") or "")
-    m.treeText = string.format("%s %d,%d", s[3], s[4], s[5])
+    if s[3] and s[4] and s[5] then
+      m.treeText = string.format("%s %d,%d", s[3], s[4], s[5])
+    else
+      m.treeText = s[3] or ""
+    end
     out[i] = m
   end
   return out, nextIdx
@@ -321,6 +283,92 @@ local function cyclePlan()
   return nxt
 end
 
+---------------------------------------------------------------------------------------------------
+-- custom (imported) plans: saved account-wide in TalentOrderDB.custom, registered as ns.Plans["c<id>"]
+---------------------------------------------------------------------------------------------------
+local function copySteps(steps)
+  local out = {}
+  for i, s in ipairs(steps) do out[i] = { s[1], s[2], s[3], s[4], s[5] } end
+  return out
+end
+
+local function registerCustom(id, rec)
+  if type(rec) ~= "table" or type(rec.class) ~= "string" or type(rec.display) ~= "string"
+      or type(rec.steps) ~= "table" then return nil end
+  for _, s in ipairs(rec.steps) do
+    if type(s) ~= "table" or type(s[1]) ~= "string" or type(s[2]) ~= "number" then return nil end
+  end
+  local key = "c" .. id
+  local plan = { class = rec.class, display = rec.display, steps = copySteps(rec.steps), custom = true, key = key }
+  ns.ComputeLevels(plan)
+  ns.Plans[key] = plan
+  ns.PlanOrder = ns.PlanOrder or {}
+  local list = ns.PlanOrder[rec.class]
+  if not list then list = {}; ns.PlanOrder[rec.class] = list end
+  local have = false
+  for _, k in ipairs(list) do if k == key then have = true end end
+  if not have then list[#list + 1] = key end
+  return key
+end
+
+local function registerAllCustom()
+  local ids = {}
+  for id in pairs(TalentOrderDB.custom) do
+    if type(id) == "number" then ids[#ids + 1] = id end
+  end
+  table.sort(ids)
+  for _, id in ipairs(ids) do registerCustom(id, TalentOrderDB.custom[id]) end
+end
+
+function ns.SavePlan(class, display, steps)
+  initDB()
+  display = ns.SanitizePlanName(display)
+  if display == "" then display = "Imported plan" end
+  local id
+  for cid, rec in pairs(TalentOrderDB.custom) do
+    if type(rec) == "table" and rec.class == class and type(rec.display) == "string"
+        and rec.display:lower() == display:lower() then
+      id = cid
+    end
+  end
+  local replaced = id ~= nil
+  if not id then
+    id = TalentOrderDB.nextID
+    TalentOrderDB.nextID = id + 1
+  end
+  TalentOrderDB.custom[id] = { class = class, display = display, steps = copySteps(steps) }
+  local key = registerCustom(id, TalentOrderDB.custom[id])
+  if class == classFile() then
+    local _, _, group = viewInfo()
+    charDB().override[group or 1] = key
+  end
+  forceScroll = true
+  refresh()
+  say((replaced and "Replaced " or "Imported ") .. display .. " (" .. #steps .. " steps)")
+  return key, replaced
+end
+
+function ns.DeletePlan(key)
+  initDB()
+  local plan = ns.Plans[key]
+  if plan and not plan.custom then return false, "Built-in plans can't be deleted." end
+  local id = tonumber(tostring(key):match("^c(%d+)$"))
+  if not plan or not id or not TalentOrderDB.custom[id] then return false, "No such plan." end
+  TalentOrderDB.custom[id] = nil
+  ns.Plans[key] = nil
+  local list = ns.PlanOrder and ns.PlanOrder[plan.class]
+  if list then
+    for i = #list, 1, -1 do if list[i] == key then table.remove(list, i) end end
+    if #list == 0 then ns.PlanOrder[plan.class] = nil end
+  end
+  for g, k in pairs(charDB().override) do
+    if k == key then charDB().override[g] = nil end
+  end
+  forceScroll = true
+  refresh()
+  return true
+end
+
 local function createPanel(tf)
   local psf = _G.PlayerSpellsFrame
   panel = CreateFrame("Frame", "TalentOrderPanel", tf, "BackdropTemplate")
@@ -340,6 +388,8 @@ local function createPanel(tf)
   panel.planName = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   panel.planName:SetPoint("TOPLEFT", panel, "TOPLEFT", PAD, -25)
   panel.planName:SetJustifyH("LEFT")
+  panel.planName:SetWidth(PANEL_W - PAD * 2 - 108)
+  panel.planName:SetWordWrap(false)
 
   panel.btn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
   panel.btn:SetSize(52, 18)
@@ -347,6 +397,17 @@ local function createPanel(tf)
   panel.btn:SetText("Plan >")
   panel.btn:SetScript("OnClick", function() cyclePlan() end)
   panel.btn:Hide()
+
+  panel.exportBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+  panel.exportBtn:SetSize(50, 16)
+  panel.exportBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -PAD, -27)
+  panel.exportBtn:SetText("Export")
+  panel.exportBtn:SetScript("OnClick", function() if ns.ShowExport then ns.ShowExport() end end)
+  panel.importBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+  panel.importBtn:SetSize(50, 16)
+  panel.importBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -PAD - 54, -27)
+  panel.importBtn:SetText("Import")
+  panel.importBtn:SetScript("OnClick", function() if ns.ShowImport then ns.ShowImport() end end)
 
   scroll = CreateFrame("ScrollFrame", nil, panel)
   scroll:SetPoint("TOPLEFT", panel, "TOPLEFT", PAD, -HEADER_H)
@@ -374,7 +435,7 @@ local function hidePanel()
   ns.model, ns.planKey = nil, nil
 end
 
-local function refresh()
+function refresh()
   pending = false
   if not panel then return end
   local tf, configID, group, inspecting = viewInfo()
@@ -457,6 +518,7 @@ main:SetScript("OnEvent", function(_, event, arg1)
   if event == "ADDON_LOADED" then
     if arg1 == ADDON then
       initDB()
+      registerAllCustom()
       if blizzLoaded() then attach() end
     elseif arg1 == "Blizzard_PlayerSpells" then
       attach()
@@ -493,6 +555,46 @@ local function debugDump()
   end
 end
 
+-- the plan shown right now: the displayed one, else the first plan of the class
+function ns.CurrentPlanKey()
+  if ns.planKey and ns.Plans[ns.planKey] then return ns.planKey end
+  local class = classFile()
+  local keys = class and planKeysFor(class)
+  return keys and keys[1] or nil
+end
+
+local function askDelete()
+  local key = ns.CurrentPlanKey()
+  local plan = key and ns.Plans[key]
+  if not plan then say("no plan to delete"); return end
+  if not plan.custom then say("Built-in plans can't be deleted."); return end
+  _G.StaticPopupDialogs = _G.StaticPopupDialogs or {}
+  _G.StaticPopupDialogs["TALENTORDER_DELETE"] = {
+    text = 'Delete the talent plan "%s"?',
+    button1 = _G.YES or "Yes", button2 = _G.NO or "No",
+    OnAccept = function(self, data)
+      local k = data or (self and self.data)
+      local ok, err = ns.DeletePlan(k)
+      say(ok and "plan deleted" or err)
+    end,
+    timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+  }
+  if not (_G.StaticPopup_Show and pcall(_G.StaticPopup_Show, "TALENTORDER_DELETE", plan.display, nil, key)) then
+    say("could not open the confirmation")
+  end
+end
+
+local function listPlans()
+  local class = classFile()
+  local keys = class and planKeysFor(class)
+  if not keys then say("no plans for your class"); return end
+  local cur = ns.CurrentPlanKey()
+  for i, k in ipairs(keys) do
+    local p = ns.Plans[k]
+    say(i .. ". " .. p.display .. (k == cur and " (current)" or "") .. (p.custom and " (custom)" or ""))
+  end
+end
+
 SLASH_TALENTORDER1 = "/talentorder"
 SLASH_TALENTORDER2 = "/torder"
 SlashCmdList = SlashCmdList or {}
@@ -510,7 +612,15 @@ SlashCmdList["TALENTORDER"] = function(msg)
     else say("plan: " .. ns.Plans[r].display) end
   elseif msg == "debug" then
     debugDump()
+  elseif msg == "import" then
+    if ns.ShowImport then ns.ShowImport() end
+  elseif msg == "export" then
+    if ns.ShowExport then ns.ShowExport() end
+  elseif msg == "delete" then
+    askDelete()
+  elseif msg == "list" then
+    listPlans()
   else
-    say("/talentorder (toggle), /talentorder next, /talentorder debug")
+    say("/talentorder (toggle), next, list, import, export, delete, debug")
   end
 end

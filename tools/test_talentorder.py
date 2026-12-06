@@ -15,7 +15,8 @@ PRELUDE = r"""
 -- Mock frames: only the methods the addon uses exist, so a wrong call fails the test.
 local NOOPS = { "SetClampedToScreen","SetBackdrop","SetBackdropColor","SetBackdropBorderColor","SetJustifyH",
   "SetJustifyV","SetWordWrap","SetColorTexture","SetVertexColor","EnableMouseWheel","SetScrollChild","UnregisterEvent",
-  "ClearAllPoints","SetFrameLevel","SetFrameStrata" }
+  "ClearAllPoints","SetFrameLevel","SetFrameStrata","SetMovable","EnableMouse","RegisterForDrag","SetMultiLine",
+  "SetAutoFocus","SetFontObject","SetMaxLetters" }
 local function newFrame(ftype, name, parent, tmpl)
   local f = { _type = ftype, _name = name, _parent = parent, _tmpl = tmpl, _points = {}, _shown = true,
               _events = {}, _scripts = {}, _hooks = {}, text = "", vscroll = 0 }
@@ -32,7 +33,19 @@ local function newFrame(ftype, name, parent, tmpl)
   function f:SetScript(n, fn) self._scripts[n] = fn end
   function f:HookScript(n, fn) self._hooks[n] = self._hooks[n] or {}; table.insert(self._hooks[n], fn) end
   function f:RegisterEvent(e) self._events[e] = true end
-  function f:SetText(t) self.text = t end
+  function f:SetText(t)
+    self.text = t
+    if self._scripts.OnTextChanged then self._scripts.OnTextChanged(self, false) end -- programmatic: user = false
+  end
+  function f:HighlightText() self._highlighted = true end
+  function f:SetFocus() self._focused = true end
+  function f:ClearFocus() self._focused = false end
+  function f:Enable() self._enabled = true end
+  function f:Disable() self._enabled = false end
+  function f:SetEnabled(e) self._enabled = e and true or false end
+  function f:IsEnabled() return self._enabled ~= false end
+  function f:StartMoving() self._moving = true end
+  function f:StopMovingOrSizing() self._moving = false end
   function f:GetText() return self.text end
   function f:SetTextColor(r, g, b) self.color = { r, g, b } end
   function f:GetStringWidth() return #tostring(self.text) * 5 end
@@ -73,8 +86,8 @@ function fresh(plans, addon)
     T.frames[#T.frames + 1] = f
     if not T.main then T.main = f end
     if name == "TalentOrderPanel" then T.panel = f end
-    if ftype == "ScrollFrame" then T.scroll = f end
-    if ftype == "Button" then T.btn = f end
+    if ftype == "ScrollFrame" and not T.scroll then T.scroll = f end
+    if ftype == "Button" and not T.btn then T.btn = f end
     return f
   end
   DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) T.chat[#T.chat + 1] = m end }
@@ -87,7 +100,13 @@ function fresh(plans, addon)
     T.hooks[#T.hooks + 1] = name
   end
   T.class = "MAGE"
-  UnitClass = function() return "Name", T.class, 1 end
+  UnitClass = function() return T.class:sub(1, 1) .. T.class:sub(2):lower(), T.class, 1 end
+  UIParent = mkFrame(true)
+  UISpecialFrames = {}
+  ChatFontNormal = {}
+  StaticPopupDialogs = {}
+  StaticPopup_Show = function(which, a1, a2, data) T.popup = { which = which, a1 = a1, a2 = a2, data = data } end
+  C_ClassTalents = { GetActiveConfigID = function() return T.activeConfig or 100 end }
   T.loaded = {}
   C_AddOns = { IsAddOnLoaded = function(n) return T.loaded[n] or false end }
   PlayerSpellsFrame = nil
@@ -105,6 +124,7 @@ function fresh(plans, addon)
       local n = T.cfg[cid][ti][i]
       if not n then return nil end
       return { currentRank = n.cur, activeRank = n.act or 0, maxRanks = n.max, isVisible = n.hidden ~= true,
+               posX = n.x, posY = n.y,
                activeEntry = { entryID = nid }, entryIDs = { nid } }
     end,
     GetEntryInfo = function(cid, eid) return { definitionID = eid } end,
@@ -121,7 +141,9 @@ function fresh(plans, addon)
   T.ns = {}
   T.loadAddon = function()
     loadstring(PLANS)("TalentOrder", T.ns)
+    loadstring(IMPORT)("TalentOrder", T.ns)
     loadstring(SRC)("TalentOrder", T.ns)
+    loadstring(IMPORTUI)("TalentOrder", T.ns)
   end
   -- Blizzard frames appear (as if Blizzard_PlayerSpells loaded)
   T.makeBlizz = function()
@@ -135,6 +157,15 @@ function fresh(plans, addon)
   return T
 end
 function node(name, max, cur, act) return { name = name, max = max, cur = cur, act = act } end
+function nodeAt(name, max, cur, x, y) local n = node(name, max, cur); n.x, n.y = x, y; return n end
+-- compact views of results for the Python side
+function summ(steps, layout)
+  local out = {}
+  for i, s in ipairs(steps) do
+    out[i] = s[1] .. ":" .. s[2] .. (layout and ("@" .. tostring(s[3]) .. "," .. tostring(s[4]) .. "," .. tostring(s[5])) or "")
+  end
+  return table.concat(out, ";")
+end
 """
 
 
@@ -146,6 +177,9 @@ def run():
     lua = lua51.LuaRuntime(unpack_returned_tuples=True)
     lua.execute(PRELUDE)
     lua.globals().SRC = src
+    for var, fname in (("IMPORT", "Import.lua"), ("IMPORTUI", "ImportUI.lua")):
+        with open(os.path.join(ROOT, fname), encoding="utf-8") as fh:
+            setattr(lua.globals(), var, fh.read())
     lua.globals().PLANS = plans
     return lua
 
@@ -436,6 +470,430 @@ def t10(lua):
     assert "only one plan" in L(lua, "T.chat[#T.chat]")
     lua.execute("T.tf.GetConfigID = function() error('x') end; T.fire('TRAIT_NODE_CHANGED'); T.flush()")
     lua.execute("C_Traits = nil; T.fire('TRAIT_NODE_CHANGED'); T.flush()")
+
+
+# ---------------------------------------------------------------------------------------------------
+# import / export
+# ---------------------------------------------------------------------------------------------------
+CAT_TREES = """{
+  { nodeAt('Arcane Focus', 5, 0, 0, 0), nodeAt('Wand Specialization', 2, 0, 600, 0), nodeAt('Arcane Thing', 3, 0, 1200, 600) },
+  { nodeAt('Fire Blast Thing', 5, 0, 4200, 0), nodeAt('Ignite', 5, 0, 4800, 600) },
+  { nodeAt('Frost Warding', 2, 0, 8400, 0), nodeAt('Improved Frostbolt', 5, 0, 9000, 0), nodeAt('Precision', 3, 0, 9600, 0),
+    nodeAt('Frostbite', 3, 0, 9000, 600), nodeAt([[Winter's Chill]], 5, 0, 8400, 600), nodeAt('Ice Lance', 1, 0, 9600, 1200),
+    nodeAt('Shatter', 5, 0, 9000, 1200), nodeAt('Ice Shards', 5, 0, 8400, 1800), nodeAt('Hidden One', 1, 0, 9600, 1800) } }"""
+
+
+def cat_boot(lua, cls="MAGE"):
+    boot(lua, cls, CAT_TREES)
+    lua.execute("T.cfg[100][3][9].hidden = true; CAT = T.ns.TalentCatalog(100)")
+
+
+def ptext(lua, text, cat=True):
+    lua.globals().TXT = text
+    return lua.eval("(function() local s, e, w = T.ns.ParseTextPlan(TXT, %s); "
+                    "return summ(s), table.concat(e, '\\n'), table.concat(w, '\\n'), summ(s, true) end)()" % ("CAT" if cat else "nil"))
+
+
+@case("11. catalog: names, max ranks, tree names and row/col from posX/posY; hidden skipped")
+def t11(lua):
+    cat_boot(lua)
+    g = lambda k, f: L(lua, "CAT[%r].%s" % (k, f))
+    assert g("improved frostbolt", "name") == "Improved Frostbolt" and g("improved frostbolt", "max") == 5
+    assert (g("improved frostbolt", "tree"), g("improved frostbolt", "row"), g("improved frostbolt", "col")) == ("Frost", 1, 2)
+    assert (g("ice lance", "row"), g("ice lance", "col")) == (3, 3)
+    assert (g("winter's chill", "name"), g("winter's chill", "col")) == ("Winter's Chill", 1)
+    assert g("ignite", "tree") == "Fire" and (g("ignite", "row"), g("ignite", "col")) == (2, 2)
+    assert g("arcane thing", "tree") == "Arcane" and g("arcane thing", "col") == 3
+    assert L(lua, "CAT['hidden one']") is None
+    # no config -> nil; default config id comes from C_ClassTalents.GetActiveConfigID
+    assert L(lua, "T.ns.TalentCatalog(999)") is None
+    assert L(lua, "T.ns.TalentCatalog()['ice lance'] ~= nil") is True
+
+
+@case("12. text list: every accepted line style")
+def t12(lua):
+    cat_boot(lua)
+    cases = [
+        ("10-14: Improved Frostbolt 5/5", "Improved Frostbolt:5"),
+        ("Level 11 Precision (2)", "Precision:2"),
+        ("- Ice Lance", "Ice Lance:1"),
+        ("1. Frostbite x3", "Frostbite:3"),
+        ("Winter’s Chill 5", "Winter's Chill:5"),
+        ("10–14: Shatter 3", "Shatter:3"),
+        ("lvl 3) Shatter 4", "Shatter:4"),
+        ("• Ice Shards [2/5]", "Ice Shards:2"),
+        ("* Frostbite = 2", "Frostbite:2"),
+        ("Frostbite: 2", "Frostbite:2"),
+        ("frostbite (2/3)", "Frostbite:2"),
+        ("  ICE   LANCE  ", "Ice Lance:1"),
+        ("Level 10: Precision", "Precision:1"),
+    ]
+    for text, want in cases:
+        s, e, w, _ = ptext(lua, text)
+        assert (s, e) == (want, ""), (text, s, e)
+
+
+@case("13. text list: comments, blanks, CRLF, merged per-point lines, cumulative targets, layout")
+def t13(lua):
+    cat_boot(lua)
+    s, e, w, _ = ptext(lua, "# plan\r\n\r\n-- note\n// note\nIce Lance\r\n  \nShatter 2 \r\n")
+    assert (s, e) == ("Ice Lance:1;Shatter:2", "")
+    s, e, w, _ = ptext(lua, "Frostbite\nfrostbite\nFrostbite\n")
+    assert (s, e) == ("Frostbite:3", ""), (s, e)
+    s, e, w, lay = ptext(lua, "Improved Frostbolt 3\nFrostbite 2\nimproved frostbolt 5\nPrecision")
+    assert s == "Improved Frostbolt:3;Frostbite:2;Improved Frostbolt:5;Precision:1", s
+    assert lay.split(";")[0] == "Improved Frostbolt:3@Frost,1,2" and lay.split(";")[1] == "Frostbite:2@Frost,2,2", lay
+    # no rank on a later, non-consecutive repeat = previous target + 1
+    s, e, w, _ = ptext(lua, "Frostbite 1\nPrecision 1\nFrostbite")
+    assert s == "Frostbite:1;Precision:1;Frostbite:2", s
+    assert w == ""
+    # no catalog: names as typed, no layout, warning
+    s, e, w, lay = ptext(lua, "Some Talent 2", cat=False)
+    assert (s, e) == ("Some Talent:2", "") and lay == "Some Talent:2@nil,nil,nil" and "not checked" in w, (s, e, w, lay)
+
+
+@case("14. text list errors: empty, unknown with did-you-mean, over max, non-increasing, target 0, line numbers")
+def t14(lua):
+    cat_boot(lua)
+    for blank in ("", "   \n\n", "# just a comment"):
+        assert ptext(lua, blank)[:2] == ("", "Nothing to import."), blank
+    s, e, w, _ = ptext(lua, "Ice Lance\n\nFrostbit 2\nTotally Unrelated Words 1")
+    errs = e.split("\n")
+    assert errs[0] == 'Line 3: "Frostbit" is not a Mage talent. Did you mean "Frostbite"?', errs
+    assert errs[1] == 'Line 4: "Totally Unrelated Words" is not a Mage talent.', errs
+    assert s == "Ice Lance:1"
+    s, e, w, _ = ptext(lua, "Precision 4")
+    assert e.startswith("Line 1: ") and "Precision" in e and "3" in e, e
+    s, e, w, _ = ptext(lua, "Frostbite 3\nPrecision 2\nFrostbite 2")
+    assert e == "Line 3: Frostbite is already planned to rank 3; use a higher number.", e
+    s, e, w, _ = ptext(lua, "Frostbite 3\nPrecision 2\nFrostbite 3")
+    assert "Line 3:" in e
+    s, e, w, _ = ptext(lua, "Precision 0")
+    assert e.startswith("Line 1: ") and "at least 1" in e
+    # per-point lines past the max rank
+    s, e, w, _ = ptext(lua, "Ice Lance\nIce Lance")
+    assert e.startswith("Line 2: "), e
+
+
+@case("15. text list warning: more than 51 points")
+def t15(lua):
+    cat_boot(lua)
+    text = "\n".join("Talent%d 5" % i for i in range(11))
+    s, e, w, _ = ptext(lua, text, cat=False)
+    assert e == "" and "55 points" in w, (e, w)
+    s, e, w, _ = ptext(lua, "Ice Lance")
+    assert w == ""
+
+
+@case("16. share string: round trip equals the plan steps for every built-in plan; ExportText too")
+def t16(lua):
+    boot(lua, "MAGE", CAT_TREES)
+    for key in ("frost", "ret", "holy"):
+        lua.globals().KEY = key
+        res = lua.eval("""(function()
+            local plan = T.ns.Plans[KEY]
+            local cat = {}
+            for _, s in ipairs(plan.steps) do cat[s[1]:lower()] = { name = s[1], max = 10, tree = s[3], row = s[4], col = s[5] } end
+            local r = T.ns.ParseImport(T.ns.ExportShareString(plan), cat, plan.class)
+            local t = T.ns.ParseImport(T.ns.ExportText(plan), cat, plan.class)
+            return r.format, r.class, r.name, summ(r.steps, true), summ(plan.steps, true), #r.errors,
+                   t.format, summ(t.steps, true), #t.errors
+        end)()""")
+        fmt, cls, name, got, want, nerr, tfmt, tgot, terr = res
+        assert fmt == "share" and nerr == 0 and got == want, (key, got[:80], want[:80])
+        assert tfmt == "text" and terr == 0 and tgot == want, key
+        assert name == L(lua, "T.ns.SanitizePlanName(T.ns.Plans.%s.display)" % key)
+        assert cls == L(lua, "T.ns.Plans.%s.class" % key)
+    assert L(lua, "T.ns.ExportShareString(T.ns.Plans.frost):sub(1, 30)") == "TO1:MAGE:Frost (leveling):Prec"
+
+
+@case("17. plan name sanitizing")
+def t17(lua):
+    lua.execute("fresh(); T.loadAddon()")
+    f = lambda v: lua.eval("T.ns.SanitizePlanName(%s)" % v)
+    assert f("'  a:b;c=d|e\\nf   g '") == "abcde f g"
+    assert f("'x'") == "x" and f("'  '") == ""
+    assert len(f("string.rep('ab ', 30)")) <= 40
+    assert not f("string.rep('ab ', 30)").endswith(" ")
+
+
+@case("18. share string parsing: whitespace and newlines tolerated, other class unchecked with a warning, bad input")
+def t18(lua):
+    cat_boot(lua)
+    def share(text, cat=True, cls="MAGE"):
+        lua.globals().TXT = text
+        lua.globals().PC = cls
+        return lua.eval("(function() local r = T.ns.ParseImport(TXT, %s, PC); return r.format, r.class, r.name, "
+                        "summ(r.steps, true), table.concat(r.errors, '|'), table.concat(r.warnings, '|') end)()" % ("CAT" if cat else "nil"))
+    fmt, cls, name, steps, e, w = share("  \n TO1:MAGE:My Plan:Frostbite=3;\r\n Precision = 2 \n\n")
+    assert (fmt, cls, name, e, w) == ("share", "MAGE", "My Plan", "", ""), (fmt, cls, name, e, w)
+    assert steps == "Frostbite:3@Frost,2,2;Precision:2@Frost,1,3", steps
+    # a wrapped line break where a space was
+    _, _, name, steps, e, _ = share("TO1:MAGE:Wrapped:Improved\nFrostbolt=5")
+    assert e == "" and steps.startswith("Improved Frostbolt:5"), (steps, e)
+    # same class is validated
+    _, _, _, _, e, _ = share("TO1:MAGE:X:Frostbit=3")
+    assert 'Did you mean "Frostbite"' in e, e
+    _, _, _, _, e, _ = share("TO1:MAGE:X:Precision=9")
+    assert e != ""
+    # another class: accepted unchecked, warning, no "not checked" warning
+    fmt, cls, name, steps, e, w = share("TO1:WARLOCK:Destro:Shadow Bolt=5;Bane=3")
+    assert (fmt, cls, e) == ("share", "WARLOCK", "") and steps == "Shadow Bolt:5@nil,nil,nil;Bane:3@nil,nil,nil", steps
+    assert "Warlock" in w and "show on that class" in w and "not checked" not in w, w
+    # same class, no catalog: unchecked warning
+    _, _, _, steps, e, w = share("TO1:MAGE:X:Frostbite=3", cat=False)
+    assert e == "" and "not checked" in w and steps.startswith("Frostbite:3")
+    # malformed
+    _, _, _, _, e, _ = share("TO1:garbage")
+    assert e != ""
+    _, _, _, _, e, _ = share("TO1:MAGE:X:Frostbite")
+    assert e.startswith("Entry 1:"), e
+    _, _, _, _, e, _ = share("TO1:MAGE:X:")
+    assert e == "Nothing to import."
+
+
+@case("19. dispatcher: detectors are ordered; a new detector slots in before the text fallback")
+def t19(lua):
+    cat_boot(lua)
+    assert L(lua, "T.ns.ImportFormats[1].id") == "share" and L(lua, "T.ns.ImportFormats[#T.ns.ImportFormats].id") == "text"
+    assert L(lua, "T.ns.ParseImport('Ice Lance', CAT, 'MAGE').format") == "text"
+    assert L(lua, "T.ns.ParseImport('Ice Lance', CAT, 'MAGE').class") == "MAGE"
+    lua.execute("""table.insert(T.ns.ImportFormats, #T.ns.ImportFormats, { id = 'link',
+        detect = function(t) return t:find('^https?://') ~= nil end,
+        parse = function(t, c, p) return { class = p, steps = { { 'Ice Lance', 1 } }, errors = {}, warnings = {} } end })""")
+    assert L(lua, "T.ns.ParseImport('https://x.test/y', CAT, 'MAGE').format") == "link"
+    assert L(lua, "T.ns.ParseImport('Ice Lance', CAT, 'MAGE').format") == "text"
+    assert L(lua, "T.ns.ParseImport('TO1:MAGE:A:Ice Lance=1', CAT, 'MAGE').format") == "share"
+
+
+@case("20. SavePlan stores, registers, sets the override for the viewed group, panel shows it")
+def t20(lua):
+    boot(lua, "MAGE", MAGE_NODES)
+    lua.execute("T.chat = {}")
+    key, rep = L(lua, "(function() local k, r = T.ns.SavePlan('MAGE', 'My Frost', { {'Ice Lance', 1}, {'Shatter', 3} }); return k, r end)()")
+    assert key == "c1" and rep is False
+    assert L(lua, "TalentOrderDB.custom[1].display") == "My Frost" and L(lua, "TalentOrderDB.nextID") == 2
+    assert L(lua, "T.ns.Plans.c1.custom") is True and L(lua, "T.ns.Plans.c1.key") == "c1"
+    assert [L(lua, "T.ns.Plans.c1.steps[%d].%s" % x) for x in ((1, "lo"), (2, "lo"), (2, "hi"))] == [10, 11, 13]
+    assert L(lua, "TalentOrderDB.custom[1].steps[1].lo") is None, "levels must not be saved"
+    assert L(lua, "table.concat(T.ns.PlanOrder.MAGE, ',')") == "frost,c1"
+    assert L(lua, "TalentOrderCharDB.override[1]") == "c1"
+    assert L(lua, "T.ns.planKey") == "c1" and L(lua, "T.panel._shown") is True
+    assert L(lua, "T.ns.model[1].treeText") == "" and L(lua, "T.panel.planName.text") == "My Frost"
+    assert "Imported My Frost (2 steps)" in L(lua, "T.chat[#T.chat]")
+    assert L(lua, "T.btn._shown") is True  # two plans now: cycle button
+    # the cycle button reaches the custom plan too
+    lua.execute("T.slash('next')")
+    assert L(lua, "T.ns.planKey") == "frost"
+    # the second spec group gets its own override
+    lua.execute("T.tf.tab = 2; T.fire('TRAIT_CONFIG_UPDATED'); T.flush()")
+    lua.execute("T.ns.SavePlan('MAGE', 'Other', { {'Precision', 2} })")
+    assert L(lua, "TalentOrderCharDB.override[2]") == "c2" and L(lua, "TalentOrderCharDB.override[1]") == "frost"
+    # another class: registered, but no override for this character
+    lua.execute("T.ns.SavePlan('WARLOCK', 'Lock', { {'Shadow Bolt', 5} })")
+    assert L(lua, "TalentOrderCharDB.override[2]") == "c2" and L(lua, "T.ns.PlanOrder.WARLOCK[1]") == "c3"
+
+
+@case("21. SavePlan with the same name (any case) replaces in place; no duplicates")
+def t21(lua):
+    boot(lua, "MAGE", MAGE_NODES)
+    lua.execute("T.ns.SavePlan('MAGE', 'My Frost', { {'Ice Lance', 1} })")
+    lua.execute("T.chat = {}")
+    key, rep = L(lua, "(function() local k, r = T.ns.SavePlan('MAGE', 'my FROST', { {'Ice Lance', 1}, {'Shatter', 2}, {'Precision', 3} }); return k, r end)()")
+    assert key == "c1" and rep is True
+    assert L(lua, "TalentOrderDB.nextID") == 2 and L(lua, "table.concat(T.ns.PlanOrder.MAGE, ',')") == "frost,c1"
+    assert L(lua, "#T.ns.Plans.c1.steps") == 3 and L(lua, "#T.ns.model") == 3
+    assert "Replaced " in L(lua, "T.chat[#T.chat]") and "(3 steps)" in L(lua, "T.chat[#T.chat]")
+    # same name on another class is a different plan
+    key2 = L(lua, "(T.ns.SavePlan('WARLOCK', 'My Frost', { {'Shadow Bolt', 1} }))")
+    assert key2 == "c2"
+
+
+@case("22. DeletePlan removes the plan and clears overrides; built-ins are refused")
+def t22(lua):
+    boot(lua, "MAGE", MAGE_NODES)
+    lua.execute("T.ns.SavePlan('MAGE', 'My Frost', { {'Ice Lance', 1} })")
+    assert L(lua, "T.ns.planKey") == "c1"
+    ok, err = L(lua, "(function() local o, e = T.ns.DeletePlan('frost'); return o, e end)()")
+    assert ok is False and err == "Built-in plans can't be deleted."
+    ok, err = L(lua, "(function() local o, e = T.ns.DeletePlan('nope'); return o, e end)()")
+    assert ok is False and err
+    assert L(lua, "(T.ns.DeletePlan('c1'))") is True
+    assert L(lua, "TalentOrderDB.custom[1]") is None and L(lua, "T.ns.Plans.c1") is None
+    assert L(lua, "table.concat(T.ns.PlanOrder.MAGE, ',')") == "frost"
+    assert L(lua, "TalentOrderCharDB.override[1]") is None
+    assert L(lua, "T.ns.planKey") == "frost"
+    assert L(lua, "T.ns.Plans.frost ~= nil") is True
+
+
+@case("23. saved custom plans are registered on a fresh load (and bad records are ignored)")
+def t23(lua):
+    boot(lua, "MAGE", MAGE_NODES)
+    lua.execute("T.ns.SavePlan('MAGE', 'My Frost', { {'Ice Lance', 1}, {'Shatter', 3} })")
+    lua.execute("""
+      local d, c = TalentOrderDB, TalentOrderCharDB
+      d.custom[7] = { class = 'MAGE' }            -- malformed: ignored
+      d.custom[8] = { class = 'MAGE', display = 'Bad', steps = { { 5, 'x' } } }
+      fresh(); T.class = 'MAGE'; T.setConfig(100, %s); T.makeBlizz()
+      TalentOrderDB, TalentOrderCharDB = d, c
+      T.loadAddon(); T.fire('ADDON_LOADED', 'TalentOrder'); T.flush()""" % MAGE_NODES)
+    assert L(lua, "table.concat(T.ns.PlanOrder.MAGE, ',')") == "frost,c1"
+    assert L(lua, "T.ns.Plans.c1.custom") is True and L(lua, "T.ns.Plans.c1.steps[2].hi") == 13
+    assert L(lua, "T.ns.Plans.c7") is None and L(lua, "T.ns.Plans.c8") is None
+    assert L(lua, "T.ns.planKey") == "c1"
+    # re-registering does not duplicate
+    lua.execute("T.fire('ADDON_LOADED', 'TalentOrder')")
+    assert L(lua, "#T.ns.PlanOrder.MAGE") == 2
+    # a brand-new account gets the new keys
+    boot(lua, "MAGE", MAGE_NODES)
+    assert L(lua, "type(TalentOrderDB.custom)") == "table" and L(lua, "TalentOrderDB.nextID") == 1
+
+
+@case("24. a class with no built-in plans shows the panel after an import")
+def t24(lua):
+    boot(lua, "WARLOCK", "{ { node('Shadow Bolt', 5, 0) }, {}, {} }")
+    assert L(lua, "T.panel._shown") is False and L(lua, "T.ns.PlanOrder.WARLOCK") is None
+    lua.execute("T.ns.SavePlan('WARLOCK', 'Destro', { {'Shadow Bolt', 5} })")
+    assert L(lua, "T.panel._shown") is True and L(lua, "T.ns.planKey") == "c1"
+    assert L(lua, "T.ns.model[1].status") == "next" and L(lua, "T.btn._shown") is False
+    lua.execute("T.ns.DeletePlan('c1')")
+    assert L(lua, "T.panel._shown") is False and L(lua, "T.ns.PlanOrder.WARLOCK") is None
+
+
+@case("25. model: nil tree/row/col gives treeText '' (tree only: its name), no error")
+def t25(lua):
+    lua.execute("fresh(); T.loadAddon()")
+    treeText = lambda step: lua.eval("(function() local p = { steps = { %s } }; "
+                                     "local m = T.ns.BuildModel(p, {}); return m[1].treeText end)()" % step)
+    assert treeText("{ 'X', 2, lo = 10, hi = 11 }") == ""
+    assert treeText("{ 'X', 2, 'Frost', lo = 10, hi = 11 }") == "Frost"
+    assert treeText("{ 'X', 2, 'Frost', 1, 2, lo = 10, hi = 11 }") == "Frost 1,2"
+
+
+@case("26. dialog in import mode: live parse, enabled state, name fill, status, import button")
+def t26(lua):
+    cat_boot(lua)
+    lua.execute("T.slash('import')")
+    assert L(lua, "T.ns.dialog._shown") is True and L(lua, "T.ns.dialog._name") == "TalentOrderImportDialog"
+    assert L(lua, "T.ns.dialog._parent == UIParent") is True and L(lua, "T.ns.dialog._tmpl") == "BackdropTemplate"
+    assert L(lua, "T.ns.dialog.width") == 440 and L(lua, "T.ns.dialog.height") == 380
+    assert L(lua, "UISpecialFrames[#UISpecialFrames]") == "TalentOrderImportDialog"
+    P = "T.ns.dialogParts."
+    assert "Paste a talent list" in L(lua, "T.ns.dialog.hint.text") and "share string" in L(lua, "T.ns.dialog.hint.text")
+    assert L(lua, P + "importBtn:IsEnabled()") is False and L(lua, P + "edit._focused") is True
+    assert L(lua, P + "shareBtn._shown") is False and L(lua, P + "nameBox._shown") is True
+    # drag moves the dialog
+    lua.execute("T.ns.dialog._scripts.OnDragStart(T.ns.dialog)")
+    assert L(lua, "T.ns.dialog._moving") is True
+    lua.execute("T.ns.dialog._scripts.OnDragStop(T.ns.dialog)")
+    assert L(lua, "T.ns.dialog._moving") is False
+
+    def typed(text):
+        lua.globals().TXT = text
+        lua.execute("local e = T.ns.dialogParts.edit; e.text = TXT; e._scripts.OnTextChanged(e, true)")
+    typed("Ice Lance\nShatter 2")
+    assert L(lua, P + "importBtn:IsEnabled()") is True
+    st = L(lua, P + "status.text")
+    assert "Ready: 2 steps, 3 points" in st and "|cff4dff4d" in st, st
+    assert L(lua, P + "nameBox.text") == "Mage plan"
+    typed("Ice Lance\nBogus Talent")
+    assert L(lua, P + "importBtn:IsEnabled()") is False
+    st = L(lua, P + "status.text")
+    assert "|cffff4d4d" in st and 'Line 2: "Bogus Talent" is not a Mage talent.' in st and "Ready" not in st, st
+    typed("\n".join("Bogus%d" % i for i in range(5)))
+    st = L(lua, P + "status.text")
+    assert "+2 more" in st and st.count("is not a Mage talent") == 3, st
+    # the user's own name is kept; an empty or auto-filled name follows the text
+    lua.execute("local b = T.ns.dialogParts.nameBox; b.text = 'Mine'; b._scripts.OnTextChanged(b, true)")
+    typed("Shatter")
+    assert L(lua, P + "nameBox.text") == "Mine"
+    lua.execute("local b = T.ns.dialogParts.nameBox; b.text = ''; b._scripts.OnTextChanged(b, true)")
+    typed("TO1:MAGE:Shared Plan:Ice Lance=1;Shatter=2")
+    assert L(lua, P + "nameBox.text") == "Shared Plan" and L(lua, P + "importBtn:IsEnabled()") is True
+    typed("TO1:MAGE:Other Plan:Ice Lance=1")
+    assert L(lua, P + "nameBox.text") == "Other Plan", "an auto-filled name follows the text"
+    # import
+    lua.execute("T.ns.dialogParts.nameBox.text = 'Imp:orted'; T.ns.dialogParts.importBtn._scripts.OnClick()")
+    assert L(lua, "T.ns.dialog._shown") is False
+    assert L(lua, "T.ns.Plans.c1.display") == "Imported" and L(lua, "T.ns.planKey") == "c1"
+    assert L(lua, "T.ns.Plans.c1.steps[1][3]") == "Frost"
+    # reopening starts clean
+    lua.execute("T.panel.importBtn._scripts.OnClick()")
+    assert L(lua, "T.ns.dialog._shown") is True and L(lua, P + "edit.text") == "" and L(lua, P + "importBtn:IsEnabled()") is False
+
+
+@case("27. dialog warnings are yellow; no catalog still imports with a warning")
+def t27(lua):
+    boot(lua, "MAGE", MAGE_NODES)
+    lua.execute("T.activeConfig = 999; T.slash('import')")     # no catalog for this config
+    lua.execute("local e = T.ns.dialogParts.edit; e.text = 'Whatever 2'; e._scripts.OnTextChanged(e, true)")
+    st = L(lua, "T.ns.dialogParts.status.text")
+    assert "|cffffd100" in st and "not checked" in st and "Ready: 1 steps, 2 points" in st, st
+    assert L(lua, "T.ns.dialogParts.importBtn:IsEnabled()") is True
+
+
+@case("28. dialog in export mode: share string and text list, highlighted and focused, import hidden")
+def t28(lua):
+    boot(lua, "MAGE", MAGE_NODES)
+    lua.execute("T.slash('export')")
+    P = "T.ns.dialogParts."
+    assert L(lua, "T.ns.dialog._shown") is True and "Ctrl+C" in L(lua, "T.ns.dialog.hint.text")
+    txt = L(lua, P + "edit.text")
+    assert txt.startswith("TO1:MAGE:Frost (leveling):Precision=2;Improved Frostbolt=3;"), txt[:80]
+    assert L(lua, P + "edit._highlighted") is True and L(lua, P + "edit._focused") is True
+    assert L(lua, P + "importBtn._shown") is False and L(lua, P + "nameBox._shown") is False
+    assert L(lua, P + "shareBtn._shown") is True and L(lua, P + "textBtn._shown") is True
+    lua.execute("T.ns.dialogParts.edit._highlighted = false; T.ns.dialogParts.textBtn._scripts.OnClick()")
+    txt = L(lua, P + "edit.text")
+    assert txt.startswith("Precision 2\nImproved Frostbolt 3\n") and "TO1" not in txt
+    assert L(lua, P + "edit._highlighted") is True
+    lua.execute("T.ns.dialogParts.shareBtn._scripts.OnClick()")
+    assert L(lua, P + "edit.text").startswith("TO1:MAGE:")
+    # switching back to import mode restores the controls
+    lua.execute("T.slash('import')")
+    assert L(lua, P + "importBtn._shown") is True and L(lua, P + "shareBtn._shown") is False
+    # no plan: say so, do not open
+    boot(lua, "HUNTER", "{ { node('X', 5, 0) }, {}, {} }")
+    lua.execute("T.chat = {}; T.slash('export')")
+    assert L(lua, "T.ns.dialog") is None and "no plan to export" in L(lua, "T.chat[#T.chat]")
+
+
+@case("29. slash commands: import, export, delete, list, help; panel header buttons")
+def t29(lua):
+    boot(lua, "MAGE", MAGE_NODES)
+    # header buttons
+    p = "T.panel."
+    assert [L(lua, p + "importBtn.width"), L(lua, p + "importBtn.height"), L(lua, p + "importBtn._points[1][5]")] == [50, 16, -27]
+    assert L(lua, p + "exportBtn._points[1][5]") == -27 and L(lua, p + "importBtn.text") == "Import" and L(lua, p + "exportBtn.text") == "Export"
+    assert L(lua, p + "planName.width") <= 260 - 8 * 2 - 100
+    lua.execute("T.panel.exportBtn._scripts.OnClick()")
+    assert L(lua, "T.ns.dialog._shown") is True and L(lua, "T.ns.dialogParts.edit.text").startswith("TO1:")
+    lua.execute("T.ns.dialog:Hide()")
+    # list
+    lua.execute("T.ns.SavePlan('MAGE', 'My Frost', { {'Ice Lance', 1} })")
+    lua.execute("T.chat = {}; T.slash('list')")
+    out = "\n".join(L(lua, "T.chat[%d]" % i) for i in range(1, L(lua, "#T.chat") + 1))
+    lines = out.split("\n")
+    assert len(lines) == 2 and "1. Frost (leveling)" in lines[0] and "(custom)" not in lines[0] and "(current)" not in lines[0]
+    assert "2. My Frost (current) (custom)" in lines[1], lines
+    # delete: confirmation, then removal
+    lua.execute("T.popup = nil; T.slash('delete')")
+    assert L(lua, "T.popup.which") == "TALENTORDER_DELETE" and L(lua, "T.popup.a1") == "My Frost" and L(lua, "T.popup.data") == "c1"
+    assert '"%s"' in L(lua, "StaticPopupDialogs.TALENTORDER_DELETE.text")
+    lua.execute("StaticPopupDialogs.TALENTORDER_DELETE.OnAccept(nil, T.popup.data)")
+    assert L(lua, "T.ns.Plans.c1") is None and L(lua, "T.ns.planKey") == "frost"
+    # built-in delete is refused with no popup
+    lua.execute("T.popup = nil; T.chat = {}; T.slash('delete')")
+    assert L(lua, "T.popup") is None and "can't be deleted" in L(lua, "T.chat[#T.chat]")
+    # help mentions the new commands
+    lua.execute("T.chat = {}; T.slash('bogus')")
+    h = L(lua, "T.chat[#T.chat]")
+    assert all(w in h for w in ("import", "export", "delete", "list")), h
+    # list for a class without plans
+    boot(lua, "HUNTER", "{ { node('X', 5, 0) }, {}, {} }")
+    lua.execute("T.chat = {}; T.slash('list'); T.slash('delete'); T.slash('import')")
+    assert L(lua, "T.ns.dialog._shown") is True
+
 
 
 def main():
