@@ -9,7 +9,7 @@ local HEADER_H = 46
 local CHILD_W = PANEL_W - PAD * 2
 local EN_DASH = "\226\128\147"
 
-local GOLD = { 1, 0.82, 0 }
+local GREEN = { 0.1, 1, 0.1 } -- the talent to pick next (WoW's standard green)
 local WHITE = { 1, 1, 1 }
 local GREY = { 0.5, 0.5, 0.5 }
 local RED = { 1, 0.3, 0.3 }
@@ -244,9 +244,9 @@ local function paintRow(r, m)
     r.strike:SetWidth(math.max(1, math.min(w, CHILD_W - 58 - 32)))
     r.strike:Show()
   elseif m.status == "next" then
-    c = GOLD
+    c = GREEN
     r.mark:SetTexture("Interface\\ChatFrame\\ChatFrameExpandArrow")
-    r.mark:SetVertexColor(1, 0.82, 0, 1)
+    r.mark:SetVertexColor(0.1, 1, 0.1, 1)
     r.mark:Show()
   elseif m.status == "missing" then
     r.q:Show()

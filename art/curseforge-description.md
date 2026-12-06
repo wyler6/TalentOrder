@@ -5,7 +5,7 @@ Talent Order adds a panel to the right of the talent window. The panel lists you
 ## Features
 - **The whole plan at a glance:** each row shows the level range, talent name, target rank, tree and position.
 - **Live tracking:** a talent is crossed off as soon as you click it, before you press Apply Changes.
-- **Next talent highlighted:** the next talent to take is gold with an arrow and shows how many ranks you already have.
+- **Next talent highlighted:** the next talent to take is green with an arrow and shows how many ranks you already have.
 - **Works with both specs:** each spec group gets its own plan. A plan you choose yourself always wins. Otherwise the addon picks the plan that best matches your points, then the class default.
 - **Import and share plans:** paste a talent list or a TalentOrder share string to add your own plan (any class), or export any plan to send to a friend. Imported plans are saved for your whole account.
 - **Lightweight:** no libraries and no setup.

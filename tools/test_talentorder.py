@@ -260,7 +260,7 @@ def t2(lua):
     assert p2.rankText == "2/3"
     assert st("Ice Lance", 1) == "later"
     assert L(lua, "T.ns.nextIdx") == 1
-    # rendering: done rows struck through with a check, next row gold
+    # rendering: done rows struck through with a check, next row green
     assert L(lua, "T.panel._shown") is True
     assert L(lua, "T.scroll.scrollChild.height") == 23 * 28
 
@@ -274,11 +274,11 @@ def t3(lua):
     assert find(lua, "Precision", 2).status == "done"
     nxt = find(lua, "Ice Lance", 1)
     assert nxt.status == "next" and L(lua, "T.ns.nextIdx") == 5
-    # visuals of the redrawn rows: done row is struck and grey, next row gold
+    # visuals of the redrawn rows: done row is struck and grey, next row green
     assert L(lua, "T.ns.model[1].status") == "done"
 
 
-@case("3b. row visuals: strike-through and check on done, gold on next, red ? on missing")
+@case("3b. row visuals: strike-through and check on done, green on next, red ? on missing")
 def t3b(lua):
     boot(lua, "MAGE", MAGE_NODES)
     lua.execute("""
@@ -296,7 +296,7 @@ def t3b(lua):
     assert done.color[1] == 0.5   # grey
     assert lua.eval("""(function()
         for _, f in ipairs(T.frames) do
-          if f._type == 'FontString' and f.text == 'Precision (have 1)' then return f.color[1] == 1 and f.color[2] == 0.82 end
+          if f._type == 'FontString' and f.text == 'Precision (have 1)' then return f.color[1] == 0.1 and f.color[2] == 1 end
         end end)()""") is True
     # strike shown for the done row, hidden for the next row
     assert lua.eval("""(function()
