@@ -34,6 +34,8 @@ local function say(msg)
 end
 ns.Say = say
 
+ns.NO_PLANS = "No plans yet; use /torder import."
+
 local function levelText(lo, hi)
   if lo == hi then return tostring(lo) end
   return lo .. EN_DASH .. hi
@@ -141,7 +143,7 @@ end
 
 local function choosePlan(class, group, nodes)
   local keys = planKeysFor(class)
-  if not keys then return nil end
+  if not keys or #keys == 0 then return nil end
   local ov = charDB().override[group]
   if validPlan(ov, class) then return ov, "override" end
   local bestKey, bestScore, tie = nil, 0, false
@@ -151,10 +153,7 @@ local function choosePlan(class, group, nodes)
     elseif sc == bestScore and sc > 0 then tie = true end
   end
   if bestKey and not tie then return bestKey, "score" end
-  local d = ns.DefaultPlan and ns.DefaultPlan[class]
-  local dk = d and d[group] or d and d[1] or keys[1]
-  if validPlan(dk, class) then return dk, "default" end
-  return keys[1], "default"
+  return keys[1], "first"
 end
 
 -- Pure: the rows to draw. status = done | next | later | missing
@@ -271,7 +270,7 @@ local function cyclePlan()
   local tf, _, group = viewInfo()
   local class = classFile()
   local keys = class and planKeysFor(class)
-  if not keys then return nil end
+  if not keys or #keys == 0 then return nil end
   if #keys < 2 then return false end
   local cur = ns.planKey
   local idx = 0
@@ -351,7 +350,7 @@ end
 function ns.DeletePlan(key)
   initDB()
   local plan = ns.Plans[key]
-  if plan and not plan.custom then return false, "Built-in plans can't be deleted." end
+  if plan and not plan.custom then return false, "That plan can't be deleted." end
   local id = tonumber(tostring(key):match("^c(%d+)$"))
   if not plan or not id or not TalentOrderDB.custom[id] then return false, "No such plan." end
   TalentOrderDB.custom[id] = nil
@@ -417,6 +416,13 @@ local function createPanel(tf)
   child:SetWidth(CHILD_W)
   child:SetHeight(ROW_H)
   scroll:SetScrollChild(child)
+  panel.empty = child:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  panel.empty:SetPoint("TOPLEFT", child, "TOPLEFT", 0, 0)
+  panel.empty:SetWidth(CHILD_W)
+  panel.empty:SetJustifyH("LEFT")
+  panel.empty:SetText("Paste a talent order from a leveling guide: click Import, or type /torder import."
+    .. "\n\nOne talent per line, for example:\nImproved Frostbolt 5\nPrecision 2")
+  panel.empty:Hide()
   scroll:SetScript("OnMouseWheel", function(self, delta)
     local cur = tonumber(safe(self.GetVerticalScroll, self)) or 0
     local range = tonumber(safe(self.GetVerticalScrollRange, self)) or 0
@@ -440,14 +446,29 @@ function refresh()
   if not panel then return end
   local tf, configID, group, inspecting = viewInfo()
   local class = classFile()
-  if not (tf and enabled() and not inspecting and class and planKeysFor(class)) then
+  if not (tf and enabled() and not inspecting and class) then
     hidePanel()
     return
   end
   local nodes = readNodes(configID)
   local key = choosePlan(class, group, nodes)
   local plan = key and ns.Plans[key]
-  if not plan then hidePanel(); return end
+  if not plan then
+    -- empty state: no plan for this class yet, so show the Import prompt
+    ns.model, ns.planKey, ns.group, ns.nextIdx = nil, nil, group, nil
+    panel.planName:SetText("No plan yet")
+    panel.btn:Hide()
+    panel.exportBtn:Hide()
+    panel.empty:Show()
+    for i = 1, #rows do rows[i]:Hide() end
+    child:SetHeight(ROW_H)
+    if scroll then scroll:SetVerticalScroll(0) end
+    lastNextKey = nil
+    panel:Show()
+    return
+  end
+  panel.empty:Hide()
+  panel.exportBtn:Show()
 
   local model, nextIdx = buildModel(plan, nodes)
   ns.model, ns.planKey, ns.group, ns.nextIdx = model, key, group, nextIdx
@@ -543,12 +564,12 @@ local function debugDump()
   say("class " .. tostring(class) .. ", talents frame " .. (tf and "found" or "missing")
     .. ", group " .. tostring(group) .. ", configID " .. tostring(configID)
     .. ", inspecting " .. tostring(inspecting) .. ", enabled " .. tostring(enabled()))
-  if not (tf and class and planKeysFor(class)) then return end
+  if not (tf and class) then return end
   local nodes = readNodes(configID)
   local key, why = choosePlan(class, group, nodes)
-  say("plan " .. tostring(key) .. " (" .. tostring(why) .. ")")
   local plan = key and ns.Plans[key]
-  if not plan then return end
+  if not plan then say(ns.NO_PLANS); return end
+  say("plan " .. tostring(key) .. " (" .. tostring(why) .. ")")
   local model = buildModel(plan, nodes)
   for i, m in ipairs(model) do
     say(string.format("%d. %s: %s, rank %s -> %s", i, m.name, m.status, tostring(m.rank), m.rankText))
@@ -566,8 +587,8 @@ end
 local function askDelete()
   local key = ns.CurrentPlanKey()
   local plan = key and ns.Plans[key]
-  if not plan then say("no plan to delete"); return end
-  if not plan.custom then say("Built-in plans can't be deleted."); return end
+  if not plan then say(ns.NO_PLANS); return end
+  if not plan.custom then say("That plan can't be deleted."); return end
   _G.StaticPopupDialogs = _G.StaticPopupDialogs or {}
   _G.StaticPopupDialogs["TALENTORDER_DELETE"] = {
     text = 'Delete the talent plan "%s"?',
@@ -587,11 +608,11 @@ end
 local function listPlans()
   local class = classFile()
   local keys = class and planKeysFor(class)
-  if not keys then say("no plans for your class"); return end
+  if not keys or #keys == 0 then say(ns.NO_PLANS); return end
   local cur = ns.CurrentPlanKey()
   for i, k in ipairs(keys) do
     local p = ns.Plans[k]
-    say(i .. ". " .. p.display .. (k == cur and " (current)" or "") .. (p.custom and " (custom)" or ""))
+    say(i .. ". " .. p.display .. (k == cur and " (current)" or ""))
   end
 end
 
@@ -607,7 +628,7 @@ SlashCmdList["TALENTORDER"] = function(msg)
     refresh()
   elseif msg == "next" then
     local r = cyclePlan()
-    if r == nil then say("no plans for your class")
+    if r == nil then say(ns.NO_PLANS)
     elseif r == false then say("only one plan for your class")
     else say("plan: " .. ns.Plans[r].display) end
   elseif msg == "debug" then
@@ -621,6 +642,6 @@ SlashCmdList["TALENTORDER"] = function(msg)
   elseif msg == "list" then
     listPlans()
   else
-    say("/talentorder (toggle), next, list, import, export, delete, debug")
+    say("/talentorder (toggle), import, export, next, list, delete, debug")
   end
 end

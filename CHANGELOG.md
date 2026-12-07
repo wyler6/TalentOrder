@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0
+- The plans that shipped with the addon were removed. Every plan is now imported: paste a talent list from a guide, or a share string.
+- The panel shows an Import prompt until your class has a plan, and the commands say so when there is nothing to export, delete or list.
+- Plan choice: your saved choice, then the best match for your points, then the first plan for your class.
+
 ## 1.1.0
 - Import and export plans: paste a talent list (one talent per line) or a share string, or copy a plan out as either.
 - Imported plans are saved account-wide and join the Plan button's cycle. Any class can import a plan, including classes with no built-in plan.

@@ -210,7 +210,7 @@ end
 function ns.ShowExport()
   local key = ns.CurrentPlanKey and ns.CurrentPlanKey()
   local plan = key and ns.Plans[key]
-  if not plan then say("no plan to export"); return end
+  if not plan then say(ns.NO_PLANS); return end
   build()
   mode = "export"
   exportPlan = plan

@@ -4,8 +4,8 @@ Shows a panel on the right of the talent window with your planned talent order. 
 
 - Each row: level range, talent name, target rank (`target/max`), tree and row,col.
 - Done rows are grey with a strike-through and a check mark. The next talent to take is green with an arrow, and shows "(have N)" if you already have some ranks. A red "?" means the talent was not found in your tree.
-- Plans exist for Mage (Frost) and Paladin (Retribution, Holy). Classes without a plan show no panel.
-- The plan is chosen per spec group: a manual choice wins, otherwise the plan that best matches your points, otherwise the class default.
+- The addon ships with no plans: you import your own, from a leveling guide, a friend's share string, or your own list. Until your class has a plan, the panel shows an Import prompt.
+- The plan is chosen per spec group: a manual choice wins, otherwise the plan that best matches your points, otherwise the first plan for your class.
 
 ## Commands
 
@@ -13,10 +13,10 @@ Shows a panel on the right of the talent window with your planned talent order. 
 
 - (no argument) or `toggle`: show or hide the panel
 - `next`: switch to the next plan for your class (same as the Plan button in the panel header)
-- `list`: print your class's plans in cycle order, marking the current and the custom ones
+- `list`: print your class's plans in cycle order, marking the current one
 - `import`: open the import window (same as the Import button in the panel header)
 - `export`: open the export window for the plan shown (same as the Export button)
-- `delete`: delete the plan shown, after a confirmation (imported plans only)
+- `delete`: delete the plan shown, after a confirmation
 - `debug`: print class, spec group, plan and each step's talent rank
 
 ## Importing and sharing plans
@@ -41,12 +41,6 @@ Accepted rank styles: `5`, `x5`, `(5)`, `5/5`, `(5/5)`, `[5/5]`, `= 5`, `: 5`. B
 
 **Share string**, one line starting with `TO1:`: `TO1:MAGE:Plan name:Ice Lance=1;Shatter=3`. It carries the class, the name and the talents with their cumulative ranks. A string for another class is accepted and saved too (for your alts, it shows on that class's characters), but its talent names are not checked.
 
-To share or back up a plan, use `/torder export` (or the Export button), pick Share string or Text list, and press Ctrl+C (the text is already selected). Built-in plans can be exported too: export one as a text list, edit it, and import it under a new name.
+To share or back up a plan, use `/torder export` (or the Export button), pick Share string or Text list, and press Ctrl+C (the text is already selected). To change a plan, export it as a text list, edit it, and import it under a new name.
 
 Imported plans are saved in the account-wide saved variables (`TalentOrderDB.custom`). Which plan each character shows per spec group is saved per character.
-
-## Adding a plan
-
-Importing (above) is the easy way and needs no file edits. To add a built-in plan instead:
-
-Edit `Plans.lua`. Add an entry to `ns.Plans` with `class` (e.g. `"MAGE"`), `display` and `steps`. Each step is `{ talent name, cumulative target rank, tree, row, col }`; the talent name must match the in-game name exactly. Level ranges are computed (the first point is level 10). Then add the plan key to `ns.PlanOrder[class]` and set the class default in `ns.DefaultPlan[class]` (group 1, group 2).

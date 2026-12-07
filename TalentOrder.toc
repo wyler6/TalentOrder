@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: Talent Order
 ## Notes: Shows your planned talent order beside the talent window and crosses talents off as you pick them.
-## Version: 1.1.0
+## Version: 1.2.0
 ## Author: wyler6
 ## IconTexture: Interface\AddOns\TalentOrder\Media\icon
 ## X-Category: Quests & Leveling

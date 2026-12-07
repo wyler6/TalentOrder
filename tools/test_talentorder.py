@@ -75,6 +75,81 @@ function mkTalents()
 end
 function showTalents() for _, fn in ipairs(PlayerSpellsFrame.TalentsFrame._hooks.OnShow or {}) do fn() end end
 
+-- Plan fixtures (the addon ships with no plans; these were the old built-in plans).
+FIXTURES = {
+  frost = {
+    class = "MAGE", display = "Frost (leveling)",
+    steps = {
+      { "Precision", 2, "Frost", 1, 3 },
+      { "Improved Frostbolt", 3, "Frost", 1, 2 },
+      { "Frostbite", 3, "Frost", 2, 2 },
+      { "Improved Frostbolt", 5, "Frost", 1, 2 },
+      { "Ice Lance", 1, "Frost", 3, 3 },
+      { "Ice Shards", 4, "Frost", 2, 1 },
+      { "Shatter", 3, "Frost", 4, 4 },
+      { "Ice Block", 1, "Frost", 4, 2 },
+      { "Ice Shards", 5, "Frost", 2, 1 },
+      { "Fingers of Frost", 2, "Frost", 5, 3 },
+      { "Cold Snap", 1, "Frost", 5, 2 },
+      { "Improved Cone of Cold", 2, "Frost", 5, 1 },
+      { "Winter's Chill", 5, "Frost", 6, 3 },
+      { "Ice Barrier", 1, "Frost", 7, 2 },
+      { "Precision", 3, "Frost", 1, 3 },
+      { "Improved Cone of Cold", 3, "Frost", 5, 1 },
+      { "Frost Channeling", 3, "Frost", 3, 1 },
+      { "Permafrost", 3, "Frost", 2, 4 },
+      { "Improved Blizzard", 3, "Frost", 3, 2 },
+      { "Improved Frost Nova", 2, "Frost", 2, 3 },
+      { "Arctic Reach", 2, "Frost", 4, 1 },
+      { "Frost Warding", 2, "Frost", 1, 1 },
+      { "Improved Channeling", 3, "Arcane", 1, 2 },
+    },
+  },
+  ret = {
+    class = "PALADIN", display = "Retribution (leveling)",
+    steps = {
+      { "Benediction", 5, "Retribution", 1, 3 },
+      { "Improved Judgement", 2, "Retribution", 2, 1 },
+      { "Sanctified Judgement", 3, "Retribution", 2, 3 },
+      { "Seal of Command", 1, "Retribution", 3, 3 },
+      { "Pursuit of Justice", 2, "Retribution", 3, 4 },
+      { "Conviction", 3, "Retribution", 2, 2 },
+      { "Two-Handed Weapon Specialization", 3, "Retribution", 4, 4 },
+      { "Sacred Arbiter", 1, "Retribution", 4, 2 },
+      { "Vengeance", 3, "Retribution", 5, 3 },
+      { "Repentance", 1, "Retribution", 5, 2 },
+      { "Vindication", 1, "Retribution", 3, 1 },
+      { "Champion of the Light", 5, "Retribution", 6, 3 },
+      { "Unsealed Wrath", 1, "Retribution", 7, 2 },
+      { "Divine Strength", 5, "Holy", 1, 3 },
+      { "Improved Seals", 5, "Holy", 2, 3 },
+      { "Holy Conduit", 2, "Holy", 3, 3 },
+      { "Divine Intellect", 5, "Protection", 1, 2 },
+      { "Precision", 3, "Protection", 2, 1 },
+    },
+  },
+  holy = {
+    class = "PALADIN", display = "Holy (healing)",
+    steps = {
+      { "Spiritual Focus", 5, "Holy", 1, 2 },
+      { "Reverence", 2, "Holy", 2, 2 },
+      { "Healing Light", 3, "Holy", 2, 1 },
+      { "Purifying Power", 2, "Holy", 2, 4 },
+      { "Illumination", 5, "Holy", 3, 2 },
+      { "Divine Favor", 1, "Holy", 3, 1 },
+      { "Oath of Light", 1, "Holy", 4, 3 },
+      { "Infusion of Light", 2, "Holy", 4, 2 },
+      { "Divine Precision", 2, "Holy", 4, 1 },
+      { "Holy Shock", 1, "Holy", 5, 2 },
+      { "Boundless Light", 2, "Holy", 5, 3 },
+      { "Holy Power", 5, "Holy", 6, 3 },
+      { "Light's Vigil", 1, "Holy", 7, 2 },
+      { "Divine Intellect", 5, "Protection", 1, 2 },
+    },
+  },
+}
+FIXTURE_ORDER = { MAGE = { "frost" }, PALADIN = { "ret", "holy" } }
+
 function fresh(plans, addon)
   T = { chat = {}, timers = {}, frames = {}, hooks = {} }
   CreateFrame = function(ftype, name, parent, tmpl)
@@ -141,6 +216,17 @@ function fresh(plans, addon)
   T.ns = {}
   T.loadAddon = function()
     loadstring(PLANS)("TalentOrder", T.ns)
+    if not T.noSeed then
+      for key, plan in pairs(FIXTURES) do
+        local copy = { class = plan.class, display = plan.display, key = key, steps = {} }
+        for i, s in ipairs(plan.steps) do copy.steps[i] = { s[1], s[2], s[3], s[4], s[5] } end
+        T.ns.ComputeLevels(copy)
+        T.ns.Plans[key] = copy
+      end
+      for class, keys in pairs(FIXTURE_ORDER) do
+        T.ns.PlanOrder[class] = { unpack(keys) }
+      end
+    end
     loadstring(IMPORT)("TalentOrder", T.ns)
     loadstring(SRC)("TalentOrder", T.ns)
     loadstring(IMPORTUI)("TalentOrder", T.ns)
@@ -198,9 +284,12 @@ def L(lua, code):
     return lua.eval(code)
 
 
-def boot(lua, cls="MAGE", nodes=None, blizz_first=True):
-    """Fresh addon with the Blizzard talent frame present. nodes = lua table source for tree 1..3."""
+def boot(lua, cls="MAGE", nodes=None, blizz_first=True, seed=True):
+    """Fresh addon with the Blizzard talent frame present. nodes = lua table source for tree 1..3.
+    seed=False: no plans at all (a fresh install); otherwise the frost/ret/holy fixtures are injected."""
     lua.execute("fresh()")
+    if not seed:
+        lua.execute("T.noSeed = true")
     lua.execute("T.class = %r" % cls)
     if nodes:
         lua.execute("T.setConfig(100, %s)" % nodes)
@@ -331,15 +420,15 @@ def t4b(lua):
     assert m.name == "Divine Intellect" and m.target == 5 and m.have == 1 and "(have 1)" in m.nameText
 
 
-@case("4c. paladin: empty group 2 -> holy, empty group 1 -> ret, override wins")
+@case("4c. paladin: no points -> the first plan in both groups, override wins")
 def t4c(lua):
     nodes = "{ { node('Spiritual Focus', 5, 0) }, { node('Divine Intellect', 5, 0) }, { node('Benediction', 5, 0) } }"
     boot(lua, "PALADIN", nodes)
     assert L(lua, "T.ns.planKey") == "ret"
     lua.execute("T.tf.tab = 2; T.fire('TRAIT_CONFIG_UPDATED'); T.flush()")
+    assert L(lua, "T.ns.planKey") == "ret"  # was holy under the old per-group DefaultPlan; now the first plan
+    lua.execute("TalentOrderCharDB.override[2] = 'holy'; T.fire('TRAIT_CONFIG_UPDATED'); T.flush()")
     assert L(lua, "T.ns.planKey") == "holy"
-    lua.execute("TalentOrderCharDB.override[2] = 'ret'; T.fire('TRAIT_CONFIG_UPDATED'); T.flush()")
-    assert L(lua, "T.ns.planKey") == "ret"
     # group 1 unaffected by the group 2 override
     lua.execute("T.tf.tab = 1; T.fire('TRAIT_CONFIG_UPDATED'); T.flush()")
     assert L(lua, "T.ns.planKey") == "ret"
@@ -350,13 +439,28 @@ def t4c(lua):
     assert L(lua, "T.ns.planKey") == "ret"
 
 
-@case("4d. a tied score (both plans score equally) falls back to the default")
+@case("4d. a tied score (both plans score equally) falls back to the first plan")
 def t4d(lua):
     nodes = "{ { node('Spiritual Focus', 5, 0) }, { node('Divine Intellect', 5, 5) }, { node('Benediction', 5, 0) } }"
     boot(lua, "PALADIN", nodes)
-    assert L(lua, "T.ns.planKey") == "ret"  # Divine Intellect scores 5 in both plans -> tie -> group 1 default
+    assert L(lua, "T.ns.planKey") == "ret"  # Divine Intellect scores 5 in both plans -> tie -> first plan
     lua.execute("T.tf.tab = 2; T.fire('TRAIT_CONFIG_UPDATED'); T.flush()")
-    assert L(lua, "T.ns.planKey") == "holy"
+    assert L(lua, "T.ns.planKey") == "ret"  # was holy under the old DefaultPlan; now the first plan
+
+
+@case("4e. a stale override (an old built-in key, or a plan of another class) is ignored")
+def t4e(lua):
+    nodes = "{ { node('Spiritual Focus', 5, 0) }, { node('Divine Intellect', 5, 0) }, { node('Benediction', 5, 4) } }"
+    boot(lua, "PALADIN", nodes)
+    assert L(lua, "T.ns.planKey") == "ret"
+    lua.execute("TalentOrderCharDB.override[1] = 'frost'; T.fire('TRAIT_CONFIG_UPDATED'); T.flush()")  # a Mage plan
+    assert L(lua, "T.ns.planKey") == "ret"
+    lua.execute("TalentOrderCharDB.override[1] = 'gone'; T.fire('TRAIT_CONFIG_UPDATED'); T.flush()")
+    assert L(lua, "T.ns.planKey") == "ret"
+    # no plans at all and a stale override: empty state, no error
+    boot(lua, "MAGE", MAGE_NODES, seed=False)
+    lua.execute("TalentOrderCharDB.override[1] = 'frost'; T.fire('TRAIT_CONFIG_UPDATED'); T.flush()")
+    assert L(lua, "T.ns.planKey") is None and L(lua, "T.panel.planName.text") == "No plan yet"
 
 
 @case("5. a talent missing from the tree is flagged not-found and never done")
@@ -374,10 +478,15 @@ def t5(lua):
     # (the 23 rows each own a hidden-or-shown '?' string; shown ones = missing rows)
 
 
-@case("6. no plan class, inspecting and disabled all hide the panel")
+@case("6. a class with no plans still shows the panel (empty state); inspecting and disabled hide it")
 def t6(lua):
     boot(lua, "HUNTER", "{ { node('X', 5, 0) }, {}, {} }")
-    assert L(lua, "T.panel._shown") is False or L(lua, "T.panel") is None
+    assert L(lua, "T.panel._shown") is True and L(lua, "T.panel.empty._shown") is True
+    lua.execute("T.slash('')")
+    assert L(lua, "T.panel._shown") is False
+    lua.execute("T.slash('')")
+    lua.execute("T.tf.inspecting = true; T.fire('TRAIT_CONFIG_UPDATED'); T.flush()")
+    assert L(lua, "T.panel._shown") is False
     boot(lua, "MAGE", MAGE_NODES)
     assert L(lua, "T.panel._shown") is True
     lua.execute("T.tf.inspecting = true; T.fire('TRAIT_CONFIG_UPDATED'); T.flush()")
@@ -585,7 +694,7 @@ def t15(lua):
     assert w == ""
 
 
-@case("16. share string: round trip equals the plan steps for every built-in plan; ExportText too")
+@case("16. share string: round trip equals the plan steps for every fixture plan; ExportText too")
 def t16(lua):
     boot(lua, "MAGE", CAT_TREES)
     for key in ("frost", "ret", "holy"):
@@ -709,13 +818,14 @@ def t21(lua):
     assert key2 == "c2"
 
 
-@case("22. DeletePlan removes the plan and clears overrides; built-ins are refused")
+@case("22. DeletePlan removes the plan and clears overrides; a non-custom (injected) plan is refused")
 def t22(lua):
     boot(lua, "MAGE", MAGE_NODES)
     lua.execute("T.ns.SavePlan('MAGE', 'My Frost', { {'Ice Lance', 1} })")
     assert L(lua, "T.ns.planKey") == "c1"
+    assert L(lua, "T.ns.Plans.frost.custom") is None  # the injected fixture is not custom
     ok, err = L(lua, "(function() local o, e = T.ns.DeletePlan('frost'); return o, e end)()")
-    assert ok is False and err == "Built-in plans can't be deleted."
+    assert ok is False and err == "That plan can't be deleted."
     ok, err = L(lua, "(function() local o, e = T.ns.DeletePlan('nope'); return o, e end)()")
     assert ok is False and err
     assert L(lua, "(T.ns.DeletePlan('c1'))") is True
@@ -749,15 +859,16 @@ def t23(lua):
     assert L(lua, "type(TalentOrderDB.custom)") == "table" and L(lua, "TalentOrderDB.nextID") == 1
 
 
-@case("24. a class with no built-in plans shows the panel after an import")
+@case("24. a class with no plans shows the empty state, then the plan after an import, then the empty state again")
 def t24(lua):
     boot(lua, "WARLOCK", "{ { node('Shadow Bolt', 5, 0) }, {}, {} }")
-    assert L(lua, "T.panel._shown") is False and L(lua, "T.ns.PlanOrder.WARLOCK") is None
+    assert L(lua, "T.panel._shown") is True and L(lua, "T.ns.PlanOrder.WARLOCK") is None
     lua.execute("T.ns.SavePlan('WARLOCK', 'Destro', { {'Shadow Bolt', 5} })")
     assert L(lua, "T.panel._shown") is True and L(lua, "T.ns.planKey") == "c1"
     assert L(lua, "T.ns.model[1].status") == "next" and L(lua, "T.btn._shown") is False
     lua.execute("T.ns.DeletePlan('c1')")
-    assert L(lua, "T.panel._shown") is False and L(lua, "T.ns.PlanOrder.WARLOCK") is None
+    assert L(lua, "T.panel._shown") is True and L(lua, "T.ns.PlanOrder.WARLOCK") is None
+    assert L(lua, "T.panel.empty._shown") is True and L(lua, "T.ns.planKey") is None
 
 
 @case("25. model: nil tree/row/col gives treeText '' (tree only: its name), no error")
@@ -855,7 +966,7 @@ def t28(lua):
     # no plan: say so, do not open
     boot(lua, "HUNTER", "{ { node('X', 5, 0) }, {}, {} }")
     lua.execute("T.chat = {}; T.slash('export')")
-    assert L(lua, "T.ns.dialog") is None and "no plan to export" in L(lua, "T.chat[#T.chat]")
+    assert L(lua, "T.ns.dialog") is None and "No plans yet" in L(lua, "T.chat[#T.chat]")
 
 
 @case("29. slash commands: import, export, delete, list, help; panel header buttons")
@@ -875,14 +986,14 @@ def t29(lua):
     out = "\n".join(L(lua, "T.chat[%d]" % i) for i in range(1, L(lua, "#T.chat") + 1))
     lines = out.split("\n")
     assert len(lines) == 2 and "1. Frost (leveling)" in lines[0] and "(custom)" not in lines[0] and "(current)" not in lines[0]
-    assert "2. My Frost (current) (custom)" in lines[1], lines
+    assert "2. My Frost (current)" in lines[1] and "(custom)" not in lines[1], lines
     # delete: confirmation, then removal
     lua.execute("T.popup = nil; T.slash('delete')")
     assert L(lua, "T.popup.which") == "TALENTORDER_DELETE" and L(lua, "T.popup.a1") == "My Frost" and L(lua, "T.popup.data") == "c1"
     assert '"%s"' in L(lua, "StaticPopupDialogs.TALENTORDER_DELETE.text")
     lua.execute("StaticPopupDialogs.TALENTORDER_DELETE.OnAccept(nil, T.popup.data)")
     assert L(lua, "T.ns.Plans.c1") is None and L(lua, "T.ns.planKey") == "frost"
-    # built-in delete is refused with no popup
+    # a non-custom plan can't be deleted: refused with no popup
     lua.execute("T.popup = nil; T.chat = {}; T.slash('delete')")
     assert L(lua, "T.popup") is None and "can't be deleted" in L(lua, "T.chat[#T.chat]")
     # help mentions the new commands
@@ -893,6 +1004,55 @@ def t29(lua):
     boot(lua, "HUNTER", "{ { node('X', 5, 0) }, {}, {} }")
     lua.execute("T.chat = {}; T.slash('list'); T.slash('delete'); T.slash('import')")
     assert L(lua, "T.ns.dialog._shown") is True
+
+
+@case("30. fresh install, no plans: empty-state panel with the Import button, no rows")
+def t30(lua):
+    boot(lua, "MAGE", MAGE_NODES, seed=False)
+    assert L(lua, "next(T.ns.Plans)") is None
+    P = "T.panel."
+    assert L(lua, P + "_shown") is True and L(lua, P + "empty._shown") is True
+    txt = L(lua, P + "empty.text")
+    assert txt.startswith("Paste a talent order from a leveling guide: click Import, or type /torder import.\n\n")
+    assert txt.endswith("One talent per line, for example:\nImproved Frostbolt 5\nPrecision 2")
+    assert L(lua, P + "empty.width") == 260 - 8 * 2
+    assert L(lua, P + "importBtn._shown") is True
+    assert L(lua, P + "exportBtn._shown") is False and L(lua, P + "btn._shown") is False
+    assert L(lua, P + "planName.text") == "No plan yet"
+    assert L(lua, "T.ns.model") is None and L(lua, "T.ns.planKey") is None
+    assert lua.eval("""(function() local n = 0
+        for _, f in ipairs(T.frames) do
+          if f._parent == T.scroll.scrollChild and f._type == 'Frame' and f._shown then n = n + 1 end
+        end return n end)()""") == 0, "no visible rows"
+    # Import works from the empty state: the plan shows and the prompt goes away
+    lua.execute("T.panel.importBtn._scripts.OnClick()")
+    assert L(lua, "T.ns.dialog._shown") is True
+    lua.execute("""local e = T.ns.dialogParts.edit; e.text = 'Ice Lance\\nShatter 2'; e._scripts.OnTextChanged(e, true)
+      T.ns.dialogParts.importBtn._scripts.OnClick()""")
+    assert L(lua, "T.ns.planKey") == "c1" and L(lua, P + "empty._shown") is False
+    assert L(lua, P + "exportBtn._shown") is True and L(lua, P + "planName.text") != "No plan yet"
+    assert L(lua, "#T.ns.model") == 2
+    # delete the last plan: back to the empty state
+    lua.execute("T.ns.DeletePlan('c1')")
+    assert L(lua, P + "_shown") is True and L(lua, P + "empty._shown") is True
+    assert L(lua, P + "exportBtn._shown") is False and L(lua, "T.ns.planKey") is None
+    assert lua.eval("""(function() for _, f in ipairs(T.frames) do
+          if f._parent == T.scroll.scrollChild and f._type == 'Frame' and f._shown then return true end
+        end return false end)()""") is False
+
+
+@case("31. commands with no plans: export, delete, list, next print the hint; debug still prints")
+def t31(lua):
+    boot(lua, "MAGE", MAGE_NODES, seed=False)
+    for cmd in ("export", "delete", "list", "next"):
+        lua.execute("T.chat = {}; T.popup = nil; T.slash(%r)" % cmd)
+        assert L(lua, "#T.chat") == 1 and "No plans yet; use /torder import." in L(lua, "T.chat[1]"), cmd
+    assert L(lua, "T.ns.dialog") is None and L(lua, "T.popup") is None
+    lua.execute("T.chat = {}; T.slash('debug')")
+    assert "class MAGE" in L(lua, "T.chat[1]")
+    assert L(lua, "T.chat[2]") is None or "No plans yet" in L(lua, "T.chat[2]")
+    lua.execute("T.chat = {}; T.slash('bogus')")
+    assert "import" in L(lua, "T.chat[1]")
 
 
 
