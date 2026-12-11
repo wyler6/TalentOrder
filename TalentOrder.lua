@@ -4,6 +4,9 @@ local ADDON, ns = ...
 ns = ns or {}
 
 local PANEL_W, ROW_H = 260, 28
+local GAP = 2           -- space between the talent window and the panel
+local MIN_SCALE = 0.6   -- smallest the panel is shrunk to before it overlaps the window
+local TITLE_CLEAR = 30  -- when overlapping, start below the window's title bar (keeps the close button free)
 local PAD = 8
 local HEADER_H = 46
 local CHILD_W = PANEL_W - PAD * 2
@@ -19,6 +22,7 @@ local panel, scroll, child
 local rows = {}
 local pending = false
 local lastNextKey
+local panelParent, lastPlaceKey
 local forceScroll = false
 local refresh -- forward declaration (defined with the panel code)
 local nameCache = {} -- [configID][nodeID] = talent name
@@ -375,6 +379,9 @@ local function createPanel(tf)
   panel:SetPoint("TOPLEFT", psf, "TOPRIGHT", 2, 0)
   panel:SetPoint("BOTTOMLEFT", psf, "BOTTOMRIGHT", 2, 0)
   panel:SetClampedToScreen(true)
+  panel:SetFrameStrata("HIGH") -- above the talent window chrome, minimap buttons and other MEDIUM frames
+  panelParent = tf
+  lastPlaceKey = "right:1:false"
   panel:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
     edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16, edgeSize = 14,
     insets = { left = 3, right = 3, top = 3, bottom = 3 } })
@@ -441,6 +448,58 @@ local function hidePanel()
   ns.model, ns.planKey = nil, nil
 end
 
+---------------------------------------------------------------------------------------------------
+-- placement: right of the talent window if it fits, else left, else shrink (all units of the panel's parent)
+---------------------------------------------------------------------------------------------------
+-- returns side, scale, overlap, roomLeft, roomRight
+function ns.ComputePlacement(screenW, left, right)
+  local need = PANEL_W + GAP
+  local roomRight, roomLeft = screenW - right, left
+  if roomRight >= need then return "right", 1, false, roomLeft, roomRight end
+  if roomLeft >= need then return "left", 1, false, roomLeft, roomRight end
+  local side, room = "right", roomRight
+  if roomLeft > roomRight then side, room = "left", roomLeft end
+  local scale = math.floor(room / need * 100) / 100
+  local overlap = false
+  if scale < MIN_SCALE then scale, overlap = MIN_SCALE, true end
+  return side, scale, overlap, roomLeft, roomRight
+end
+
+local function positive(v)
+  v = tonumber(sane(v))
+  if v and v > 0 then return v end
+  return nil
+end
+
+local function applyPlacement()
+  local psf = _G.PlayerSpellsFrame
+  local parent = panelParent
+  if not (panel and psf and parent and UIParent) then return end
+  local left = tonumber(sane(safe(psf.GetLeft, psf)))
+  local right = tonumber(sane(safe(psf.GetRight, psf)))
+  local psfScale = positive(safe(psf.GetEffectiveScale, psf))
+  local uiW = positive(safe(UIParent.GetWidth, UIParent))
+  local uiScale = positive(safe(UIParent.GetEffectiveScale, UIParent))
+  local parentScale = positive(safe(parent.GetEffectiveScale, parent))
+  if not (left and right and psfScale and uiW and uiScale and parentScale) then return end
+  local side, scale, overlap, roomLeft, roomRight = ns.ComputePlacement(
+    uiW * uiScale / parentScale, left * psfScale / parentScale, right * psfScale / parentScale)
+  ns.placement = { side = side, scale = scale, overlap = overlap, roomLeft = roomLeft, roomRight = roomRight }
+  local key = side .. ":" .. scale .. ":" .. tostring(overlap)
+  if key == lastPlaceKey then return end
+  lastPlaceKey = key
+  local top = overlap and -TITLE_CLEAR or 0
+  panel:ClearAllPoints()
+  panel:SetScale(scale)
+  if side == "right" then
+    panel:SetPoint("TOPLEFT", psf, "TOPRIGHT", GAP, top)
+    panel:SetPoint("BOTTOMLEFT", psf, "BOTTOMRIGHT", GAP, 0)
+  else
+    panel:SetPoint("TOPRIGHT", psf, "TOPLEFT", -GAP, top)
+    panel:SetPoint("BOTTOMRIGHT", psf, "BOTTOMLEFT", -GAP, 0)
+  end
+end
+
 function refresh()
   pending = false
   if not panel then return end
@@ -450,6 +509,7 @@ function refresh()
     hidePanel()
     return
   end
+  applyPlacement()
   local nodes = readNodes(configID)
   local key = choosePlan(class, group, nodes)
   local plan = key and ns.Plans[key]
@@ -564,6 +624,13 @@ local function debugDump()
   say("class " .. tostring(class) .. ", talents frame " .. (tf and "found" or "missing")
     .. ", group " .. tostring(group) .. ", configID " .. tostring(configID)
     .. ", inspecting " .. tostring(inspecting) .. ", enabled " .. tostring(enabled()))
+  local p = ns.placement
+  if p then
+    say(string.format("placement %s, scale %s, overlap %s, room left %d right %d", p.side, tostring(p.scale),
+      tostring(p.overlap), math.floor(p.roomLeft + 0.5), math.floor(p.roomRight + 0.5)))
+  else
+    say("placement unknown")
+  end
   if not (tf and class) then return end
   local nodes = readNodes(configID)
   local key, why = choosePlan(class, group, nodes)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+- On screens too narrow for the panel beside the talent window, the panel moves to the left side, or shrinks to fit, instead of covering the window.
+- The panel now draws above the minimap and other frames.
+
 ## 1.2.0
 - The plans that shipped with the addon were removed. Every plan is now imported: paste a talent list from a guide, or a share string.
 - The panel shows an Import prompt until your class has a plan, and the commands say so when there is nothing to export, delete or list.

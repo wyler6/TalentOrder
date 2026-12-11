@@ -15,13 +15,19 @@ PRELUDE = r"""
 -- Mock frames: only the methods the addon uses exist, so a wrong call fails the test.
 local NOOPS = { "SetClampedToScreen","SetBackdrop","SetBackdropColor","SetBackdropBorderColor","SetJustifyH",
   "SetJustifyV","SetWordWrap","SetColorTexture","SetVertexColor","EnableMouseWheel","SetScrollChild","UnregisterEvent",
-  "ClearAllPoints","SetFrameLevel","SetFrameStrata","SetMovable","EnableMouse","RegisterForDrag","SetMultiLine",
+  "SetFrameLevel","SetMovable","EnableMouse","RegisterForDrag","SetMultiLine",
   "SetAutoFocus","SetFontObject","SetMaxLetters" }
 local function newFrame(ftype, name, parent, tmpl)
   local f = { _type = ftype, _name = name, _parent = parent, _tmpl = tmpl, _points = {}, _shown = true,
               _events = {}, _scripts = {}, _hooks = {}, text = "", vscroll = 0 }
   for _, m in ipairs(NOOPS) do f[m] = function() end end
   function f:SetPoint(p, rel, rp, x, y) self._points[#self._points + 1] = { p, rel, rp, x, y } end
+  function f:ClearAllPoints() self._points = {} end
+  function f:SetFrameStrata(s) self.strata = s end
+  function f:SetScale(s) self.scale = s end
+  function f:GetLeft() return self.left end
+  function f:GetRight() if self.left and self.width then return self.left + self.width end return nil end
+  function f:GetEffectiveScale() return self.escale or 1 end
   function f:Show() self._shown = true end
   function f:Hide() self._shown = false end
   function f:IsShown() return self._shown end
@@ -1050,10 +1056,104 @@ def t31(lua):
     assert L(lua, "T.ns.dialog") is None and L(lua, "T.popup") is None
     lua.execute("T.chat = {}; T.slash('debug')")
     assert "class MAGE" in L(lua, "T.chat[1]")
-    assert L(lua, "T.chat[2]") is None or "No plans yet" in L(lua, "T.chat[2]")
+    assert "placement" in L(lua, "T.chat[2]")
+    assert L(lua, "T.chat[3]") is None or "No plans yet" in L(lua, "T.chat[3]")
     lua.execute("T.chat = {}; T.slash('bogus')")
     assert "import" in L(lua, "T.chat[1]")
 
+
+def place(lua, screen, left, width, uiscale=1, psfscale=1, tfscale=1):
+    lua.execute("UIParent.width = %r; UIParent.escale = %r; PlayerSpellsFrame.left = %r; PlayerSpellsFrame.width = %r; "
+                "PlayerSpellsFrame.escale = %r; T.tf.escale = %r; T.ns.refresh()"
+                % (screen, uiscale, left, width, psfscale, tfscale))
+
+
+@case("32. ComputePlacement: wide, left-only, laptop, tie, tiny")
+def t32(lua):
+    lua.execute("fresh(); T.loadAddon()")
+    def cp(*a):
+        r = lua.eval("{T.ns.ComputePlacement(%s)}" % ", ".join(str(x) for x in a))
+        return r[1], r[2], r[3]
+    assert cp(1600, 20, 1050) == ("right", 1, False)
+    assert cp(1400, 300, 1300) == ("left", 1, False)
+    assert cp(1229, 40, 1069) == ("right", 0.61, False)
+    # tie when neither fits: rooms 100 and 100, scale floors to 0.6 with overlap
+    s, sc, ov = cp(1100, 100, 1000)
+    assert s == "right" and sc == 0.6 and ov is True
+    # tie with rooms that allow a real scale
+    s, sc, ov = cp(1200, 200, 1000)
+    assert s == "right" and sc == 0.76 and ov is False
+    # tiny rooms: the larger side, floor 0.6, overlap
+    assert cp(1100, 10, 1050) == ("right", 0.6, True)
+    assert cp(1100, 60, 1090) == ("left", 0.6, True)
+
+
+@case("33. placement: wide, left-only, laptop, tiny rooms re-anchor the real panel")
+def t33(lua):
+    boot(lua, "MAGE", MAGE_NODES)
+    assert L(lua, "T.panel.strata") == "HIGH"
+    place(lua, 1600, 20, 1030)
+    assert L(lua, "#T.panel._points") == 2
+    assert lua.eval("T.panel._points[1][1] == 'TOPLEFT' and T.panel._points[1][2] == PlayerSpellsFrame "
+                    "and T.panel._points[1][3] == 'TOPRIGHT' and T.panel._points[1][4] == 2 and T.panel._points[1][5] == 0")
+    assert L(lua, "T.panel.scale") in (None, 1)
+    assert L(lua, "T.ns.placement.side") == "right"
+    place(lua, 1400, 300, 1000)
+    assert L(lua, "#T.panel._points") == 2
+    assert lua.eval("T.panel._points[1][1] == 'TOPRIGHT' and T.panel._points[1][3] == 'TOPLEFT' "
+                    "and T.panel._points[1][4] == -2 and T.panel._points[1][5] == 0")
+    assert lua.eval("T.panel._points[2][1] == 'BOTTOMRIGHT' and T.panel._points[2][3] == 'BOTTOMLEFT' and T.panel._points[2][4] == -2")
+    assert L(lua, "T.panel.scale") == 1
+    place(lua, 1229, 40, 1029)
+    assert L(lua, "#T.panel._points") == 2
+    assert L(lua, "T.panel._points[1][1]") == "TOPLEFT" and L(lua, "T.panel._points[1][5]") == 0
+    assert L(lua, "T.panel.scale") == 0.61
+    place(lua, 1100, 10, 1040)
+    assert L(lua, "#T.panel._points") == 2
+    assert L(lua, "T.panel._points[1][5]") == -30 and L(lua, "T.panel._points[2][5]") == 0
+    assert L(lua, "T.panel.scale") == 0.6 and L(lua, "T.ns.placement.overlap") is True
+    assert L(lua, "T.panel._shown") is True
+
+
+@case("34. placement: effective scales convert to parent units")
+def t34(lua):
+    boot(lua, "MAGE", MAGE_NODES)
+    # at scale 1 this fits on the right (room 400)
+    place(lua, 1400, 100, 900)
+    assert L(lua, "T.ns.placement.side") == "right" and L(lua, "T.ns.placement.roomRight") == 400
+    # UIParent scale 0.5 halves the screen width to 700: right room -300, so it goes left and overlaps
+    place(lua, 1400, 100, 900, uiscale=0.5)
+    assert L(lua, "T.ns.placement.roomRight") == -300 and L(lua, "T.ns.placement.roomLeft") == 100
+    assert L(lua, "T.ns.placement.side") == "left" and L(lua, "T.ns.placement.overlap") is True
+    # window effective scale 2 against a parent at 1 doubles its coordinates: left 200, right 2000
+    place(lua, 1600, 100, 900, psfscale=2)
+    assert L(lua, "T.ns.placement.roomLeft") == 200 and L(lua, "T.ns.placement.roomRight") == -400
+    assert L(lua, "T.ns.placement.side") == "left" and L(lua, "T.panel.scale") == 0.76
+
+
+@case("35. placement: missing geometry leaves the default anchoring; debug still prints a placement line")
+def t35(lua):
+    boot(lua, "MAGE", MAGE_NODES)
+    lua.execute("UIParent.width = 1229; PlayerSpellsFrame.left = nil; T.ns.refresh()")
+    assert L(lua, "#T.panel._points") == 2 and L(lua, "T.panel._points[1][1]") == "TOPLEFT"
+    assert L(lua, "T.panel._points[1][4]") == 2 and L(lua, "T.ns.placement") is None
+    lua.execute("T.chat = {}; T.slash('debug')")
+    assert L(lua, "T.chat[2]").endswith("placement unknown"), L(lua, "T.chat[2]")
+    place(lua, 1229, 40, 1029)
+    lua.execute("T.chat = {}; T.slash('debug')")
+    assert "placement right, scale 0.61, overlap false, room left 40 right 160" in L(lua, "T.chat[2]"), L(lua, "T.chat[2]")
+
+
+@case("36. placement: no re-anchor when nothing changed")
+def t36(lua):
+    boot(lua, "MAGE", MAGE_NODES)
+    place(lua, 1229, 40, 1029)
+    assert L(lua, "T.panel.scale") == 0.61
+    lua.execute("T.panel._points = { 'sentinel' }; T.panel.scale = 'sentinel'; T.ns.refresh()")
+    assert L(lua, "T.panel._points[1]") == "sentinel" and L(lua, "T.panel.scale") == "sentinel"
+    # a change does re-anchor
+    place(lua, 1600, 20, 1030)
+    assert L(lua, "#T.panel._points") == 2
 
 
 def main():
