@@ -651,25 +651,30 @@ function ns.CurrentPlanKey()
   return keys and keys[1] or nil
 end
 
+-- Delete asks you to type the command twice. No StaticPopup: writing Blizzard's
+-- globals from addon code taints them and blocks protected actions (guild invites).
+local DELETE_CONFIRM_SECONDS = 10
+local pendingDelete = nil -- nil or { key = planKey, at = GetTime() }
+
+local function nowSeconds()
+  local t = _G.GetTime and sane(safe(_G.GetTime))
+  return type(t) == "number" and t or 0
+end
+
 local function askDelete()
   local key = ns.CurrentPlanKey()
   local plan = key and ns.Plans[key]
-  if not plan then say(ns.NO_PLANS); return end
-  if not plan.custom then say("That plan can't be deleted."); return end
-  _G.StaticPopupDialogs = _G.StaticPopupDialogs or {}
-  _G.StaticPopupDialogs["TALENTORDER_DELETE"] = {
-    text = 'Delete the talent plan "%s"?',
-    button1 = _G.YES or "Yes", button2 = _G.NO or "No",
-    OnAccept = function(self, data)
-      local k = data or (self and self.data)
-      local ok, err = ns.DeletePlan(k)
-      say(ok and "plan deleted" or err)
-    end,
-    timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
-  }
-  if not (_G.StaticPopup_Show and pcall(_G.StaticPopup_Show, "TALENTORDER_DELETE", plan.display, nil, key)) then
-    say("could not open the confirmation")
+  if not plan then pendingDelete = nil; say(ns.NO_PLANS); return end
+  if not plan.custom then pendingDelete = nil; say("That plan can't be deleted."); return end
+  local now = nowSeconds()
+  if pendingDelete and pendingDelete.key == key and now - pendingDelete.at <= DELETE_CONFIRM_SECONDS then
+    pendingDelete = nil
+    local ok, err = ns.DeletePlan(key)
+    say(ok and "plan deleted" or err)
+    return
   end
+  pendingDelete = { key = key, at = now }
+  say('Type /torder delete again within ' .. DELETE_CONFIRM_SECONDS .. ' seconds to delete "' .. plan.display .. '".')
 end
 
 local function listPlans()
@@ -685,7 +690,6 @@ end
 
 SLASH_TALENTORDER1 = "/talentorder"
 SLASH_TALENTORDER2 = "/torder"
-SlashCmdList = SlashCmdList or {}
 SlashCmdList["TALENTORDER"] = function(msg)
   msg = (msg or ""):lower():match("^%s*(.-)%s*$")
   if msg == "" or msg == "toggle" then

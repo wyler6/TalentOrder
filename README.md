@@ -16,7 +16,7 @@ Shows a panel on the right of the talent window with your planned talent order. 
 - `list`: print your class's plans in cycle order, marking the current one
 - `import`: open the import window (same as the Import button in the panel header)
 - `export`: open the export window for the plan shown (same as the Export button)
-- `delete`: delete the plan shown, after a confirmation
+- `delete`: delete the plan shown; type it twice within 10 seconds to confirm
 - `debug`: print class, spec group, plan and each step's talent rank
 
 ## Importing and sharing plans

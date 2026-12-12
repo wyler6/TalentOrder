@@ -186,6 +186,8 @@ function fresh(plans, addon)
   UISpecialFrames = {}
   ChatFontNormal = {}
   StaticPopupDialogs = {}
+  T.now = 0
+  GetTime = function() return T.now end
   StaticPopup_Show = function(which, a1, a2, data) T.popup = { which = which, a1 = a1, a2 = a2, data = data } end
   C_ClassTalents = { GetActiveConfigID = function() return T.activeConfig or 100 end }
   T.loaded = {}
@@ -221,7 +223,22 @@ function fresh(plans, addon)
   T.slash = function(m) SlashCmdList["TALENTORDER"](m) end
   T.ns = {}
   T.loadAddon = function()
-    loadstring(PLANS)("TalentOrder", T.ns)
+    -- T.trackGlobals: run each chunk in a proxy env that records every global it writes
+    T.written = {}
+    T.origSPL, T.origSPD = SlashCmdList, StaticPopupDialogs -- must still be these tables after the addon runs
+    local function load(src)
+      local f = loadstring(src)
+      if T.trackGlobals then
+        local env = setmetatable({}, {
+          __index = _G,
+          __newindex = function(_, k, v) T.written[k] = true; rawset(_G, k, v) end,
+        })
+        rawset(env, "_G", env)
+        setfenv(f, env)
+      end
+      f("TalentOrder", T.ns)
+    end
+    load(PLANS)
     if not T.noSeed then
       for key, plan in pairs(FIXTURES) do
         local copy = { class = plan.class, display = plan.display, key = key, steps = {} }
@@ -233,9 +250,9 @@ function fresh(plans, addon)
         T.ns.PlanOrder[class] = { unpack(keys) }
       end
     end
-    loadstring(IMPORT)("TalentOrder", T.ns)
-    loadstring(SRC)("TalentOrder", T.ns)
-    loadstring(IMPORTUI)("TalentOrder", T.ns)
+    load(IMPORT)
+    load(SRC)
+    load(IMPORTUI)
   end
   -- Blizzard frames appear (as if Blizzard_PlayerSpells loaded)
   T.makeBlizz = function()
@@ -290,12 +307,14 @@ def L(lua, code):
     return lua.eval(code)
 
 
-def boot(lua, cls="MAGE", nodes=None, blizz_first=True, seed=True):
+def boot(lua, cls="MAGE", nodes=None, blizz_first=True, seed=True, track=False):
     """Fresh addon with the Blizzard talent frame present. nodes = lua table source for tree 1..3.
     seed=False: no plans at all (a fresh install); otherwise the frost/ret/holy fixtures are injected."""
     lua.execute("fresh()")
     if not seed:
         lua.execute("T.noSeed = true")
+    if track:
+        lua.execute("T.trackGlobals = true")
     lua.execute("T.class = %r" % cls)
     if nodes:
         lua.execute("T.setConfig(100, %s)" % nodes)
@@ -308,6 +327,11 @@ MAGE_NODES = """{
   { node('Improved Frostbolt', 5, 5, 5), node('Frostbite', 3, 3, 3), node('Precision', 3, 1, 1),
     node('Ice Lance', 1, 0), node('Shatter', 5, 0), node('Ice Shards', 5, 0) },
   { node('Arcane Focus', 5, 0) }, { node('Fire Blast Thing', 5, 0) } }"""
+
+
+def last(lua):
+    """The last chat line without the colored addon prefix."""
+    return L(lua, "T.chat[#T.chat]").split("|r ", 1)[-1]
 
 
 def row(lua, i):
@@ -993,15 +1017,33 @@ def t29(lua):
     lines = out.split("\n")
     assert len(lines) == 2 and "1. Frost (leveling)" in lines[0] and "(custom)" not in lines[0] and "(current)" not in lines[0]
     assert "2. My Frost (current)" in lines[1] and "(custom)" not in lines[1], lines
-    # delete: confirmation, then removal
-    lua.execute("T.popup = nil; T.slash('delete')")
-    assert L(lua, "T.popup.which") == "TALENTORDER_DELETE" and L(lua, "T.popup.a1") == "My Frost" and L(lua, "T.popup.data") == "c1"
-    assert '"%s"' in L(lua, "StaticPopupDialogs.TALENTORDER_DELETE.text")
-    lua.execute("StaticPopupDialogs.TALENTORDER_DELETE.OnAccept(nil, T.popup.data)")
-    assert L(lua, "T.ns.Plans.c1") is None and L(lua, "T.ns.planKey") == "frost"
-    # a non-custom plan can't be deleted: refused with no popup
+    # delete: type it twice. The first call only prompts; no Blizzard popup is involved
+    want = 'Type /torder delete again within 10 seconds to delete "My Frost".'
     lua.execute("T.popup = nil; T.chat = {}; T.slash('delete')")
-    assert L(lua, "T.popup") is None and "can't be deleted" in L(lua, "T.chat[#T.chat]")
+    assert last(lua) == want and L(lua, "#T.chat") == 1
+    assert L(lua, "T.ns.Plans.c1") is not None
+    lua.execute("T.now = 10; T.chat = {}; T.slash('delete')")  # exactly 10 s later still confirms
+    assert L(lua, "T.ns.Plans.c1") is None and L(lua, "T.ns.planKey") == "frost"
+    assert last(lua) == "plan deleted"
+    assert L(lua, "T.popup") is None and L(lua, "StaticPopupDialogs.TALENTORDER_DELETE") is None
+    # too late: the second call prompts again instead of deleting
+    lua.execute("T.ns.SavePlan('MAGE', 'My Frost', { {'Ice Lance', 1} }); T.now = 100; T.chat = {}; T.slash('delete')")
+    assert last(lua) == want
+    lua.execute("T.now = 111; T.chat = {}; T.slash('delete')")
+    assert last(lua) == want and L(lua, "T.ns.Plans.c2") is not None
+    lua.execute("T.now = 115; T.chat = {}; T.slash('delete')")
+    assert last(lua) == "plan deleted" and L(lua, "T.ns.Plans.c2") is None
+    # a non-custom plan can't be deleted, and it clears a pending delete
+    lua.execute("T.chat = {}; T.slash('delete')")
+    assert "can't be deleted" in L(lua, "T.chat[#T.chat]")
+    lua.execute("T.ns.SavePlan('MAGE', 'Again', { {'Ice Lance', 1} }); T.slash('delete')")
+    lua.execute("T.ns.planKey = 'frost'; T.chat = {}; T.slash('delete'); T.chat = {}; T.slash('delete')")
+    assert "can't be deleted" in L(lua, "T.chat[#T.chat]") and L(lua, "T.popup") is None
+    # without GetTime, the second call still confirms
+    lua.execute("T.ns.planKey = 'c3'; GetTime = nil; T.chat = {}; T.slash('delete')")
+    assert last(lua) == 'Type /torder delete again within 10 seconds to delete "Again".'
+    lua.execute("T.chat = {}; T.slash('delete')")
+    assert last(lua) == "plan deleted"
     # help mentions the new commands
     lua.execute("T.chat = {}; T.slash('bogus')")
     h = L(lua, "T.chat[#T.chat]")
@@ -1060,6 +1102,32 @@ def t31(lua):
     assert L(lua, "T.chat[3]") is None or "No plans yet" in L(lua, "T.chat[3]")
     lua.execute("T.chat = {}; T.slash('bogus')")
     assert "import" in L(lua, "T.chat[1]")
+
+
+@case("31b. no Blizzard globals are written (taint): only our slash names and saved variables")
+def t31b(lua):
+    boot(lua, "MAGE", MAGE_NODES, track=True)
+    lua.execute("T.fire('PLAYER_LOGIN'); T.fire('PLAYER_ENTERING_WORLD'); T.flush()")
+    lua.execute("T.fire('TRAIT_CONFIG_UPDATED'); T.fire('TRAIT_NODE_CHANGED'); T.flush()")
+    lua.execute("showTalents(); T.tf:SetTab(2); T.flush(); T.panel._scripts.OnUpdate(T.panel, 1)")
+    lua.execute("T.panel.btn._scripts.OnClick()")
+    for cmd in ("", "toggle", "next", "list", "debug", "import", "export", "bogus"):
+        lua.execute("T.slash(%r)" % cmd)
+    # import through the dialog, then export, then delete twice
+    lua.execute("""T.slash('import')
+      local e = T.ns.dialogParts.edit; e.text = 'Ice Lance\\nShatter 2'; e._scripts.OnTextChanged(e, true)
+      T.ns.dialogParts.importBtn._scripts.OnClick()
+      T.slash('export'); T.ns.dialog:Hide()
+      T.slash('delete'); T.slash('delete'); T.flush()""")
+    assert L(lua, "T.ns.Plans.c1") is None, "the delete should have gone through"
+    allowed = {"SLASH_TALENTORDER1", "SLASH_TALENTORDER2", "TalentOrderDB", "TalentOrderCharDB"}
+    written = set(lua.eval("(function() local t = {} for k in pairs(T.written) do t[#t + 1] = tostring(k) end return table.concat(t, ',') end)()").split(","))
+    written.discard("")
+    extra = sorted(written - allowed)
+    assert not extra, "addon wrote Blizzard globals: " + ", ".join(extra)
+    assert "SLASH_TALENTORDER1" in written and "TalentOrderDB" in written, "tracking did not run"
+    assert L(lua, "SlashCmdList.TALENTORDER") is not None and L(lua, "T.popup") is None
+    assert L(lua, "SlashCmdList == T.origSPL and StaticPopupDialogs == T.origSPD"), "Blizzard tables were replaced"
 
 
 def place(lua, screen, left, width, uiscale=1, psfscale=1, tfscale=1):

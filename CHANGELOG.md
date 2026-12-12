@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.2
+- Fixed /ginvite and accepting guild invites being blocked while the addon was loaded.
+- The addon no longer replaces Blizzard's slash command table.
+- `/torder delete` now asks you to type it again within 10 seconds instead of showing a Blizzard popup.
+
 ## 1.2.1
 - On screens too narrow for the panel beside the talent window, the panel moves to the left side, or shrinks to fit, instead of covering the window.
 - The panel now draws above the minimap and other frames.

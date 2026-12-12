@@ -30,5 +30,5 @@ Or paste a share string from a friend: one line starting with `TO1:`. Typos are 
 - `/torder import` / `/torder export`: open the import or export window (also the Import and Export buttons in the panel header)
 - `/torder next`: switch to the next plan for your class (same as the Plan button in the panel header)
 - `/torder list`: list your class's plans
-- `/torder delete`: delete the plan shown
+- `/torder delete`: delete the plan shown (type it twice within 10 seconds to confirm)
 - `/torder debug`: print your class, spec group, plan and talent ranks
