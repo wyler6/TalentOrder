@@ -1224,6 +1224,149 @@ def t36(lua):
     assert L(lua, "#T.panel._points") == 2
 
 
+RET_ONLY = "T.ns.PlanOrder.PALADIN = { 'ret' }; T.ns.Plans.holy = nil"
+# config 100 (Primary tab): points that follow the 'ret' plan; config 101 (Secondary tab): 10 off-plan Holy
+# points plus one shared talent (score 1 of 11 spent)
+PAL_PRIMARY = "{ { node('Benediction', 5, 5, 5), node('Improved Judgement', 2, 2, 2) }, {}, {} }"
+PAL_SECONDARY = ("{ { node('Spiritual Focus', 5, 5, 5), node('Reverence', 2, 2, 2), node('Healing Light', 3, 3, 3), "
+                 "node('Benediction', 5, 1, 1) }, {}, {} }")
+
+
+def pal_boot(lua, primary=PAL_PRIMARY, secondary=PAL_SECONDARY):
+    boot(lua, "PALADIN", primary)
+    lua.execute("T.setConfig(101, %s); %s" % (secondary, RET_ONLY))
+    lua.execute("T.ns.refresh()")
+
+
+def view_secondary(lua):
+    lua.execute("T.tf.tab = 2; T.tf.configID = 101; T.fire('TRAIT_CONFIG_UPDATED'); T.flush()")
+
+
+def rows_shown(lua):
+    return lua.eval("""(function() local n = 0
+        for _, f in ipairs(T.frames) do
+          if f._parent == T.scroll.scrollChild and f._type == 'Frame' and f._shown then n = n + 1 end
+        end return n end)()""")
+
+
+@case("37. no plan fits the Secondary tab: 'No plan for this spec', Plan > shown, no rows")
+def t37(lua):
+    pal_boot(lua)
+    assert L(lua, "T.ns.planKey") == "ret" and L(lua, "T.ns.noFit") is False  # Primary follows the plan
+    view_secondary(lua)
+    P = "T.panel."
+    assert L(lua, P + "_shown") is True and L(lua, "T.ns.planKey") is None and L(lua, "T.ns.noFit") is True
+    assert L(lua, "T.ns.group") == 2 and L(lua, "T.ns.model") is None
+    assert L(lua, P + "planName.text") == "No plan for this spec"
+    assert L(lua, P + "btn._shown") is True, "Plan > shown even with one plan"
+    assert L(lua, P + "exportBtn._shown") is False and L(lua, P + "empty._shown") is True
+    assert "None of your plans match" in L(lua, P + "empty.text")
+    assert rows_shown(lua) == 0
+    lua.execute("T.chat = {}; T.slash('debug')")
+    assert L(lua, "T.chat[#T.chat]").split("|r ", 1)[-1] == "plan none (no plan fits: 11 points spent, best match 1)"
+    # list marks no plan current in this state
+    lua.execute("T.chat = {}; T.slash('list')")
+    assert "(current)" not in L(lua, "T.chat[1]") and "Retribution" in L(lua, "T.chat[1]")
+
+
+@case("38. Plan > in the no-fit state assigns the plan to that spec only")
+def t38(lua):
+    pal_boot(lua)
+    view_secondary(lua)
+    lua.execute("T.panel.btn._scripts.OnClick()")
+    assert L(lua, "TalentOrderCharDB.override[2]") == "ret" and L(lua, "TalentOrderCharDB.override[1]") is None
+    assert L(lua, "T.ns.planKey") == "ret" and L(lua, "T.ns.noFit") is False
+    assert L(lua, "T.panel.exportBtn._shown") is True and L(lua, "T.panel.empty._shown") is False
+    assert rows_shown(lua) > 0
+    # with one plan shown, Plan > is hidden again and the next command says so
+    assert L(lua, "T.panel.btn._shown") is False
+    lua.execute("T.chat = {}; T.slash('next')")
+    assert "only one plan" in L(lua, "T.chat[1]")
+
+
+@case("39. the same plan on the Primary tab, where the points follow it, is shown")
+def t39(lua):
+    pal_boot(lua)
+    view_secondary(lua)
+    assert L(lua, "T.ns.noFit") is True
+    lua.execute("T.tf.tab = 1; T.tf.configID = 100; T.fire('TRAIT_CONFIG_UPDATED'); T.flush()")
+    assert L(lua, "T.ns.planKey") == "ret" and L(lua, "T.ns.noFit") is False
+    assert L(lua, "T.panel.planName.text") == "Retribution (leveling)" and rows_shown(lua) > 0
+    assert L(lua, "T.panel.empty._shown") is False
+
+
+@case("40. fewer than 5 points spent, all off-plan: the first plan is shown")
+def t40(lua):
+    pal_boot(lua, secondary="{ { node('Spiritual Focus', 5, 4, 4) }, {}, {} }")
+    view_secondary(lua)
+    assert L(lua, "T.ns.planKey") == "ret" and L(lua, "T.ns.noFit") is False
+    # no points at all: same
+    lua.execute("T.setConfig(101, { { node('Spiritual Focus', 5, 0) }, {}, {} }); T.ns.refresh()")
+    assert L(lua, "T.ns.planKey") == "ret"
+    # exactly 5 off-plan points is no longer 'new'
+    lua.execute("T.setConfig(101, { { node('Spiritual Focus', 5, 5, 5) }, {}, {} }); T.ns.refresh()")
+    assert L(lua, "T.ns.planKey") is None and L(lua, "T.ns.noFit") is True
+
+
+@case("41. partial fit: plan points >= half of the points spent shows the plan")
+def t41(lua):
+    pal_boot(lua, primary="{ { node('Benediction', 5, 5, 5), node('Spiritual Focus', 5, 5, 5) }, {}, {} }")
+    assert L(lua, "T.ns.planKey") == "ret" and L(lua, "T.ns.noFit") is False  # 5 of 10
+    lua.execute("T.setConfig(100, { { node('Benediction', 5, 4, 4), node('Spiritual Focus', 5, 5, 5) }, {}, {} }); T.ns.refresh()")
+    assert L(lua, "T.ns.planKey") is None and L(lua, "T.ns.noFit") is True  # 4 of 9 is under half
+
+
+@case("42. a tie in score picks the first of the tied plans")
+def t42(lua):
+    boot(lua, "MAGE", "{ { node('Improved Frostbolt', 5, 3, 3), node('Frostbite', 3, 3, 3), node('Arcane Focus', 5, 0) }, {}, {} }")
+    lua.execute("""
+      for k, name in pairs({ pa = 'Arcane Focus', pb = 'Frostbite', pc = 'Improved Frostbolt' }) do
+        local p = { class = 'MAGE', display = k, key = k, steps = { { name, 3 } } }
+        T.ns.ComputeLevels(p); T.ns.Plans[k] = p
+      end
+      T.ns.PlanOrder.MAGE = { 'pa', 'pb', 'pc' }; T.ns.refresh()""")
+    assert L(lua, "T.ns.planKey") == "pb"
+    lua.execute("T.ns.PlanOrder.MAGE = { 'pa', 'pc', 'pb' }; T.ns.refresh()")
+    assert L(lua, "T.ns.planKey") == "pc"
+
+
+@case("43. Import while viewing the Secondary tab assigns the plan to that spec only")
+def t43(lua):
+    pal_boot(lua)
+    view_secondary(lua)
+    assert L(lua, "T.ns.noFit") is True
+    key = L(lua, "(T.ns.SavePlan('PALADIN', 'Holy mine', { {'Spiritual Focus', 5}, {'Reverence', 2} }))")
+    assert key == "c1"
+    assert L(lua, "TalentOrderCharDB.override[2]") == "c1" and L(lua, "TalentOrderCharDB.override[1]") is None
+    assert L(lua, "T.ns.planKey") == "c1" and L(lua, "T.ns.noFit") is False
+    assert L(lua, "T.panel.planName.text") == "Holy mine"
+
+
+@case("44. from the no-fit state to the no-plans state: the Import prompt text returns")
+def t44(lua):
+    boot(lua, "PALADIN", PAL_PRIMARY, seed=False)
+    lua.execute("T.setConfig(101, %s)" % PAL_SECONDARY)
+    lua.execute("T.ns.SavePlan('PALADIN', 'Ret', { {'Benediction', 5}, {'Improved Judgement', 2} })")
+    lua.execute("TalentOrderCharDB.override = {}")  # the plan is saved, but no override for the Secondary tab
+    view_secondary(lua)
+    assert L(lua, "T.ns.noFit") is True and "None of your plans match" in L(lua, "T.panel.empty.text")
+    lua.execute("T.ns.DeletePlan('c1')")
+    P = "T.panel."
+    assert L(lua, "T.ns.noFit") is False and L(lua, P + "planName.text") == "No plan yet"
+    assert L(lua, P + "empty.text").startswith("Paste a talent order from a leveling guide")
+    assert L(lua, P + "btn._shown") is False and L(lua, P + "empty._shown") is True
+
+
+@case("45. /torder next in the no-fit state assigns the plan")
+def t45(lua):
+    pal_boot(lua)
+    view_secondary(lua)
+    assert L(lua, "T.ns.noFit") is True
+    lua.execute("T.chat = {}; T.slash('next')")
+    assert last(lua) == "plan: Retribution (leveling)"
+    assert L(lua, "TalentOrderCharDB.override[2]") == "ret" and L(lua, "T.ns.planKey") == "ret"
+
+
 def main():
     failed = 0
     for name, fn in CASES:

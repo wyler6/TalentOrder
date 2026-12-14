@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.0
+- When no plan matches a spec's talents (5 or more points spent, fewer than half on any plan's talents), the panel now says "No plan for this spec" instead of showing a plan that does not fit.
+- Import while that tab is open saves the plan for that spec, and Plan > can assign one of your plans to it, even if you only have one plan.
+- When two plans match equally well, the first of them is now chosen.
+
 ## 1.2.2
 - Fixed /ginvite and accepting guild invites being blocked while the addon was loaded.
 - The addon no longer replaces Blizzard's slash command table.

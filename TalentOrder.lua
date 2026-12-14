@@ -145,19 +145,27 @@ local function scorePlan(plan, nodes)
   return score
 end
 
+local EMPTY_TEXT = "Paste a talent order from a leveling guide: click Import, or type /torder import."
+  .. "\n\nOne talent per line, for example:\nImproved Frostbolt 5\nPrecision 2"
+local FIT_MIN_SPENT = 5 -- below this many points spent, any plan fits (new or empty spec)
+
 local function choosePlan(class, group, nodes)
   local keys = planKeysFor(class)
   if not keys or #keys == 0 then return nil end
   local ov = charDB().override[group]
   if validPlan(ov, class) then return ov, "override" end
-  local bestKey, bestScore, tie = nil, 0, false
+  local spent = 0
+  for _, n in pairs(nodes) do spent = spent + (tonumber(n.rank) or 0) end
+  local bestKey, bestScore, bestRaw = nil, 0, 0
   for _, k in ipairs(keys) do
     local sc = scorePlan(ns.Plans[k], nodes)
-    if sc > bestScore then bestKey, bestScore, tie = k, sc, false
-    elseif sc == bestScore and sc > 0 then tie = true end
+    if sc > bestRaw then bestRaw = sc end
+    -- strictly greater, so a tie keeps the first of the tied plans
+    if (spent < FIT_MIN_SPENT or sc * 2 >= spent) and sc > bestScore then bestKey, bestScore = k, sc end
   end
-  if bestKey and not tie then return bestKey, "score" end
-  return keys[1], "first"
+  if bestKey then return bestKey, "score" end
+  if spent < FIT_MIN_SPENT then return keys[1], "first" end
+  return nil, "nofit", spent, bestRaw
 end
 
 -- Pure: the rows to draw. status = done | next | later | missing
@@ -275,7 +283,7 @@ local function cyclePlan()
   local class = classFile()
   local keys = class and planKeysFor(class)
   if not keys or #keys == 0 then return nil end
-  if #keys < 2 then return false end
+  if #keys < 2 and ns.planKey then return false end
   local cur = ns.planKey
   local idx = 0
   for i, k in ipairs(keys) do if k == cur then idx = i end end
@@ -427,8 +435,7 @@ local function createPanel(tf)
   panel.empty:SetPoint("TOPLEFT", child, "TOPLEFT", 0, 0)
   panel.empty:SetWidth(CHILD_W)
   panel.empty:SetJustifyH("LEFT")
-  panel.empty:SetText("Paste a talent order from a leveling guide: click Import, or type /torder import."
-    .. "\n\nOne talent per line, for example:\nImproved Frostbolt 5\nPrecision 2")
+  panel.empty:SetText(EMPTY_TEXT)
   panel.empty:Hide()
   scroll:SetScript("OnMouseWheel", function(self, delta)
     local cur = tonumber(safe(self.GetVerticalScroll, self)) or 0
@@ -511,13 +518,24 @@ function refresh()
   end
   applyPlacement()
   local nodes = readNodes(configID)
-  local key = choosePlan(class, group, nodes)
+  local key, why = choosePlan(class, group, nodes)
   local plan = key and ns.Plans[key]
   if not plan then
-    -- empty state: no plan for this class yet, so show the Import prompt
+    -- empty states: no plan for this class yet (Import prompt), or no plan fits this spec
     ns.model, ns.planKey, ns.group, ns.nextIdx = nil, nil, group, nil
-    panel.planName:SetText("No plan yet")
-    panel.btn:Hide()
+    local keys = planKeysFor(class)
+    if keys and #keys > 0 and why == "nofit" then
+      ns.noFit = true
+      panel.planName:SetText("No plan for this spec")
+      panel.empty:SetText("None of your plans match the talents on this tab.\n\n"
+        .. "Click Import while this tab is open to add a plan for this spec, or click Plan > to use one of your plans here.")
+      panel.btn:Show()
+    else
+      ns.noFit = false
+      panel.planName:SetText("No plan yet")
+      panel.empty:SetText(EMPTY_TEXT)
+      panel.btn:Hide()
+    end
     panel.exportBtn:Hide()
     panel.empty:Show()
     for i = 1, #rows do rows[i]:Hide() end
@@ -527,6 +545,7 @@ function refresh()
     panel:Show()
     return
   end
+  ns.noFit = false
   panel.empty:Hide()
   panel.exportBtn:Show()
 
@@ -633,8 +652,12 @@ local function debugDump()
   end
   if not (tf and class) then return end
   local nodes = readNodes(configID)
-  local key, why = choosePlan(class, group, nodes)
+  local key, why, spent, bestRaw = choosePlan(class, group, nodes)
   local plan = key and ns.Plans[key]
+  if not plan and why == "nofit" then
+    say("plan none (no plan fits: " .. tostring(spent) .. " points spent, best match " .. tostring(bestRaw) .. ")")
+    return
+  end
   if not plan then say(ns.NO_PLANS); return end
   say("plan " .. tostring(key) .. " (" .. tostring(why) .. ")")
   local model = buildModel(plan, nodes)
@@ -681,7 +704,7 @@ local function listPlans()
   local class = classFile()
   local keys = class and planKeysFor(class)
   if not keys or #keys == 0 then say(ns.NO_PLANS); return end
-  local cur = ns.CurrentPlanKey()
+  local cur = (not ns.noFit) and ns.CurrentPlanKey() or nil
   for i, k in ipairs(keys) do
     local p = ns.Plans[k]
     say(i .. ". " .. p.display .. (k == cur and " (current)" or ""))

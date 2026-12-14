@@ -5,7 +5,7 @@ Shows a panel on the right of the talent window with your planned talent order. 
 - Each row: level range, talent name, target rank (`target/max`), tree and row,col.
 - Done rows are grey with a strike-through and a check mark. The next talent to take is green with an arrow, and shows "(have N)" if you already have some ranks. A red "?" means the talent was not found in your tree.
 - The addon ships with no plans: you import your own, from a leveling guide, a friend's share string, or your own list. Until your class has a plan, the panel shows an Import prompt.
-- The plan is chosen per spec group: a manual choice wins, otherwise the plan that best matches your points, otherwise the first plan for your class.
+- The plan is chosen per spec group: a manual choice wins, otherwise the plan that best matches your points (the first one if tied), otherwise the first plan for your class while you have under 5 points spent. If you have 5 or more points spent and fewer than half are on any plan's talents, the panel says "No plan for this spec". To set up a plan for your secondary spec, open the Secondary tab, then click Import to add one for it, or click Plan > to use one of your existing plans.
 
 ## Commands
 
